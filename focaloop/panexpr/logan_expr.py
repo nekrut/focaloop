@@ -36,6 +36,31 @@ _INDEX_LOCK = threading.Lock()
 _CURL_HTTP_RE = re.compile(r"__CURL_HTTP_STATUS__:(\d{3})")
 _LOGAN_HEADER_KA_RE = re.compile(r"^>\S+.*\b(?:ka:f:|km:f:|KC:i:)[0-9]", re.ASCII)
 
+# Minimum mean pre-error k-mer coverage per accession in at least one contrasted arm for Logan DE quantification.
+LOGAN_MIN_QUANTIFIABLE_KMER_COV: float = 0.5
+# Smooth lower floor on mu in 1 / (1 - exp(-max(mu, mu_floor))) so single-unitig noise is bounded at <=5.52x.
+LOGAN_POISSON_MU_FLOOR: float = 0.20
+LOGAN_GENE_COVERAGE_SCHEMA = pa.schema([
+    ("sample", pa.string()),
+    ("group_id", pa.string()),
+    ("gene_id", pa.string()),
+    ("kmer_coverage", pa.float64()),
+    ("antisense_overlap", pa.bool_()),
+])
+
+
+def invert_logan_poisson_ge2(y_arr: np.ndarray) -> np.ndarray:
+    """Invert ``y = mu * (1 - exp(-mu))`` (exact expected surviving mass of ``Poisson(mu)`` truncated at ``X >= 2``)."""
+    y = np.maximum(0.0, np.asarray(y_arr, dtype=np.float64))
+    mu = np.where(y < 1.0, np.sqrt(y), y + np.exp(-y))
+    for _ in range(8):
+        em = np.exp(-mu)
+        f_val = mu * (1.0 - em) - y
+        fp_val = 1.0 - em + mu * em
+        step = np.where(fp_val > 1e-12, f_val / fp_val, 0.0)
+        mu = np.maximum(0.0, mu - step)
+    return np.where(y > 0.0, mu, 0.0)
+
 
 def is_logan_unitig_fasta(path: str | Path) -> bool:
     """Return True if *path* is a readable local FASTA(.gz/.zst) file whose first header carries Logan abundance tags."""
@@ -134,6 +159,7 @@ def ensure_expr_logan_bins() -> tuple[Path, Path]:
 def detect_antisense_genes(gtf_path: Path) -> set[str]:
     """Identify genes with opposite-strand coding/exonic/gene overlap (>=20 bp) in the annotation."""
     id_to_parents: dict[str, list[str]] = {}
+    id_to_aliases: dict[str, set[str]] = {}
     gene_level_ids: set[str] = set()
     all_feats = list(iter_features(gtf_path))
     for feat in all_feats:
@@ -144,14 +170,29 @@ def detect_antisense_genes(gtf_path: Path) -> set[str]:
                 id_to_parents[fid] = parents
             if feat.ftype in ("gene", "pseudogene", "ncRNA_gene"):
                 gene_level_ids.add(fid)
+            aliases = id_to_aliases.setdefault(fid, set())
+            for attr_k in ("gene_id", "locus_tag", "old_locus_tag", "Name", "gene"):
+                av = (feat.attrs.get(attr_k) or "").strip()
+                if av:
+                    aliases.add(_strip_feature_prefix(av))
+            stripped_hyphen = re.sub(r"^(?:gene|rna|cds|exon)[-_:]", "", _strip_feature_prefix(fid), flags=re.IGNORECASE)
+            if stripped_hyphen:
+                aliases.add(stripped_hyphen)
 
     def _resolve_gids(feat) -> list[str]:
         if feat.attrs.get("gene_id"):
-            return [_strip_feature_prefix(feat.attrs["gene_id"].strip())]
+            g0 = _strip_feature_prefix(feat.attrs["gene_id"].strip())
+            g1 = re.sub(r"^(?:gene|rna|cds|exon)[-_:]", "", g0, flags=re.IGNORECASE)
+            return list(dict.fromkeys([x for x in (g0, g1) if x]))
         parents = [p.strip() for p in (feat.attrs.get("Parent") or "").split(",") if p.strip()]
         if not parents:
             raw_id = feat.attrs.get("ID") or feat.attrs.get("locus_tag") or ""
-            return [_strip_feature_prefix(raw_id)] if raw_id else []
+            if not raw_id:
+                return []
+            c0 = _strip_feature_prefix(raw_id)
+            c1 = re.sub(r"^(?:gene|rna|cds|exon)[-_:]", "", c0, flags=re.IGNORECASE)
+            res = [x for x in (c0, c1, *(id_to_aliases.get(raw_id) or ())) if x]
+            return list(dict.fromkeys(res))
         out: list[str] = []
         for par in parents:
             cur = par
@@ -163,8 +204,10 @@ def detect_antisense_genes(gtf_path: Path) -> set[str]:
                     break
                 cur = nxt[0]
             clean = _strip_feature_prefix(cur)
-            if clean and clean not in out:
-                out.append(clean)
+            clean2 = re.sub(r"^(?:gene|rna|cds|exon)[-_:]", "", clean, flags=re.IGNORECASE)
+            for cand_id in (clean, clean2, *(id_to_aliases.get(cur) or ())):
+                if cand_id and cand_id not in out:
+                    out.append(cand_id)
         return out
 
     sub_ivs_by_gene: dict[str, set[tuple[str, int, int, str]]] = {}
@@ -608,6 +651,8 @@ def stream_logan_expression_run(
         "wire_bytes": int(wire_bytes),
         "n_unitigs": n_unitigs,
         "kept_unitigs": kept_unitigs,
+        "total_kmer_mass": float(prep_m.get("total_kmer_mass", 0.0) or 0.0),
+        "kept_kmer_mass": float(prep_m.get("kept_kmer_mass", 0.0) or 0.0),
         "mapped_seg": mapped_seg,
         "uniq_seg": uniq_seg,
         "multi_seg": multi_seg,
@@ -741,44 +786,41 @@ def run_logan_expression_cohort(
     antisense_genes = detect_antisense_genes(gtf_path)
 
     rna_runs = manifest.rna_runs
-    # Reuse ENA metadata already fetched by resolve_expression_manifest when present (#14)
+    # Reuse ENA metadata already fetched by resolve_expression_manifest only when base_count was actually present (#14, Todo 7)
     ena_meta: dict[str, dict[str, Any]] = {}
     missing_insdc: list[str] = []
     for r in rna_runs:
         pre_em = (r.extra or {}).get("_ena_meta") if r.extra else None
-        if isinstance(pre_em, dict) and pre_em.get("kmers_per_frag"):
+        has_valid_pre = (
+            isinstance(pre_em, dict)
+            and bool(pre_em.get("kmers_per_frag"))
+            and bool(pre_em.get("has_base_count", True))
+        )
+        if has_valid_pre:
+            assert isinstance(pre_em, dict)
             ena_meta[r.run_id.upper()] = pre_em
-        elif is_insdc_run(r.run_id) and r.run_id.upper() not in ena_meta:
+            # Still enrich PE runs lacking spots_with_mates if INSDC
+            if pre_em.get("layout") == "PE" and "spots_with_mates" not in pre_em and is_insdc_run(r.run_id):
+                missing_insdc.append(r.run_id.upper())
+        elif is_insdc_run(r.run_id):
             missing_insdc.append(r.run_id.upper())
     missing_insdc = list(dict.fromkeys(missing_insdc))
     if missing_insdc:
         fetched_em = fetch_ena_run_lengths(missing_insdc)
-        ena_meta.update(fetched_em)
+        for acc_k, f_val in fetched_em.items():
+            prev_em = ena_meta.get(acc_k)
+            if prev_em is not None and int(prev_em.get("fastq_bytes", 0)) > 0 and int(f_val.get("fastq_bytes", 0)) <= 0:
+                f_val = {**f_val, "fastq_bytes": int(prev_em["fastq_bytes"])}
+            ena_meta[acc_k] = f_val
         for acc_m in missing_insdc:
             if acc_m not in ena_meta:
                 single_em = fetch_ena_run_lengths([acc_m])
                 ena_meta.update(single_em)
 
-    run_kpf: dict[str, float] = {}
-    kpf_fallback_runs: list[str] = []
     est_raw_bytes = 0
     for r in rna_runs:
-        acc_u = r.run_id.upper()
-        em = ena_meta.get(acc_u)
-        kpf_val = float(em.get("kmers_per_frag", 0.0)) if em else 0.0
-        if em and math.isfinite(kpf_val) and kpf_val >= 2.0:
-            run_kpf[r.run_id] = kpf_val
-            est_raw_bytes += int(em.get("fastq_bytes", 0)) or int(r.total_bytes)
-        else:
-            mates = 2 if r.layout == "PE" else 1
-            run_kpf[r.run_id] = float(mates * 70.0)
-            kpf_fallback_runs.append(r.run_id)
-            est_raw_bytes += int(r.total_bytes)
-    if kpf_fallback_runs:
-        log(
-            f"ENA read-length metadata unavailable for {len(kpf_fallback_runs)} run(s) "
-            f"({', '.join(kpf_fallback_runs[:5])}): falling back to layout*70 k-mer scaling"
-        )
+        em = ena_meta.get(r.run_id.upper())
+        est_raw_bytes += (int(em.get("fastq_bytes", 0)) if em else 0) or int(r.total_bytes)
 
     # Deduplicate by run_id so duplicate entries never race on {run_id}.bp.tsv (L2)
     unique_runs_map: dict[str, Any] = {}
@@ -789,6 +831,8 @@ def run_logan_expression_cohort(
     runs_out_dir = logan_work / "runs"
     runs_out_dir.mkdir(parents=True, exist_ok=True)
     stats_by_run: dict[str, dict[str, Any]] = {}
+    kpf_fallback_runs: list[str] = []
+    kpf_unitig_est_runs: list[str] = []
 
     try:
         worker_ram = _predict_logan_worker_ram(aligner_name, targets_bp)
@@ -899,33 +943,139 @@ def run_logan_expression_cohort(
         }
         counts_mat = pd.DataFrame(0.0, index=de_group_ids, columns=samples)
         avar_mat = pd.DataFrame(0.0, index=de_group_ids, columns=samples)
+        lam_sum_mat = pd.DataFrame(0.0, index=de_group_ids, columns=samples)
+        runs_per_sample: dict[str, int] = {}
+        for r in rna_runs:
+            if r.sample in counts_mat.columns:
+                runs_per_sample[r.sample] = runs_per_sample.get(r.sample, 0) + 1
         need_gene_tsv = out_gene_abundances_tsv is not None
         counts_by_sample_group: dict[str, dict[str, float]] = {s: {} for s in samples} if need_gene_tsv else {}
+
+        # Effective k-mer span per gene group (accounting for ~50 bp mRNA fragment end-taper)
+        span_by_gid: dict[str, float] = {
+            gid: max(31.0, float(rep_target[gid].length) - 50.0)
+            for gid in group_ids
+        }
+
+        # Pre-parse per-run bp.tsv, invert Poisson(mu) ka>=2 truncation, and determine per-run denominator & plateau
+        parsed_corr_cache: dict[str, list[tuple[str, float, float, float]]] = {}
+        run_denom: dict[str, float] = {}
+        run_plateau: dict[str, float] = {}
+
+        for r_u in unique_runs:
+            rid = r_u.run_id
+            st_u = stats_by_run[rid]
+            bp_path = Path(st_u["bp_tsv"])
+            raw_gids: list[str] = []
+            raw_mid: list[float] = []
+            raw_uniq: list[float] = []
+            if bp_path.is_file():
+                with open(bp_path, "r", encoding="utf-8") as fh_bp:
+                    reader = csv.DictReader(fh_bp, delimiter="\t")
+                    for row in reader:
+                        gid = str(row.get("gene") or "")
+                        if not gid or gid == _DECOY_SENTINEL or gid not in rep_target:
+                            continue
+                        mb = float(row["midpoint_bp"])
+                        if mb <= 0.0:
+                            continue
+                        raw_gids.append(gid)
+                        raw_mid.append(mb)
+                        raw_uniq.append(float(row["uniq_bp"]))
+
+            if raw_gids:
+                order_g = np.argsort(np.asarray(raw_gids, dtype=object))
+                gids_sorted = [raw_gids[int(i)] for i in order_g]
+                mid_arr = np.asarray([raw_mid[int(i)] for i in order_g], dtype=np.float64)
+                uniq_arr = np.asarray([raw_uniq[int(i)] for i in order_g], dtype=np.float64)
+                span_arr = np.asarray([span_by_gid[g] for g in gids_sorted], dtype=np.float64)
+                y_arr = mid_arr / span_arr
+                mu_hat_arr = invert_logan_poisson_ge2(y_arr)
+                mu_eff_arr = np.maximum(mu_hat_arr, LOGAN_POISSON_MU_FLOOR)
+                tau_arr = 1.0 / (1.0 - np.exp(-mu_eff_arr))
+                corr_mid_arr = mid_arr * tau_arr
+                corr_uniq_arr = uniq_arr * tau_arr
+                sum_mid = float(mid_arr.sum())
+                c_trunc_r = min(2.5, max(1.0, float(corr_mid_arr.sum()) / max(1.0, sum_mid)))
+                parsed_corr_cache[rid] = list(
+                    zip(gids_sorted, corr_mid_arr.tolist(), corr_uniq_arr.tolist(), mu_hat_arr.tolist())
+                )
+            else:
+                c_trunc_r = 1.0
+                parsed_corr_cache[rid] = []
+
+            acc_u = rid.upper()
+            em = ena_meta.get(acc_u)
+            pre_em = (r_u.extra or {}).get("_ena_meta") if r_u.extra else None
+            if em is None and isinstance(pre_em, dict):
+                em = pre_em
+            kept_km = float(st_u.get("kept_kmer_mass", 0.0) or 0.0)
+            lay_u = str((em or {}).get("layout") or r_u.layout or "SE").upper()
+            mates_u = 2 if lay_u in ("PE", "PAIRED") else 1
+            rc_em = int((em or {}).get("read_count", 0) or 0)
+            bc_em = int((em or {}).get("base_count", 0) or 0)
+            swm_em = int((em or {}).get("spots_with_mates", 0) or 0)
+            has_bc = bool((em or {}).get("has_base_count", False)) or (rc_em > 0 and bc_em > 0)
+            explicit_rc_flag = bool((r_u.extra or {}).get("_explicit_read_count", False))
+            eff_rc = rc_em if rc_em > 0 else (int(r_u.read_count) if (explicit_rc_flag or local_unitig_map is None) else 0)
+
+            if has_bc and rc_em > 0 and bc_em > 0:
+                n_raw_mates = (rc_em + swm_em) if (mates_u == 2 and 0 < swm_em <= rc_em) else (rc_em * mates_u)
+                mate_len = max(31.0, float(bc_em) / float(max(1, n_raw_mates)))
+                kpf_mate = max(1.0, mate_len - 30.0)
+                exp_tot_kmers = float(n_raw_mates) * kpf_mate
+                if kept_km > 0.0 and exp_tot_kmers > 0.0:
+                    raw_p = (kept_km * c_trunc_r) / exp_tot_kmers
+                    plateau_r = min(0.99, max(0.45, raw_p)) if (0.35 <= raw_p <= 1.05) else 0.85
+                else:
+                    plateau_r = 0.85
+                if mates_u == 2 and 0 < swm_em < rc_em:
+                    denom_r = max(1.0, (exp_tot_kmers * plateau_r) / float(swm_em))
+                else:
+                    denom_r = max(1.0, (float(mates_u) * kpf_mate) * plateau_r)
+            elif eff_rc > 0 and kept_km > 0.0:
+                # Todo 7: derive exact fragment scaling from unitig k-mer mass and read_count when base_count is absent
+                raw_denom = (kept_km * c_trunc_r) / float(eff_rc)
+                denom_r = max(1.0, raw_denom)
+                plateau_r = 0.85
+                kpf_unitig_est_runs.append(rid)
+            elif em and float(em.get("kmers_per_frag", 0.0) or 0.0) >= 2.0 and em.get("has_base_count", True):
+                kpf_nom = float(em["kmers_per_frag"])
+                plateau_r = 0.85
+                denom_r = max(1.0, kpf_nom * plateau_r)
+            else:
+                plateau_r = 0.85
+                denom_r = max(1.0, float(mates_u * 70.0) * plateau_r)
+                kpf_fallback_runs.append(rid)
+
+            run_denom[rid] = denom_r
+            run_plateau[rid] = plateau_r
+            st_u["effective_kpf_denom"] = round(denom_r, 4)
+            st_u["estimated_plateau"] = round(plateau_r, 4)
+            st_u["truncation_mass_factor"] = round(c_trunc_r, 4)
+
+        if kpf_unitig_est_runs:
+            log(
+                f"Estimated k-mer-to-fragment scaling directly from unitig k-mer mass and read_count for "
+                f"{len(kpf_unitig_est_runs)} run(s) lacking base_count ({', '.join(kpf_unitig_est_runs[:5])})"
+            )
+        if kpf_fallback_runs:
+            log(
+                f"WARNING: Read-length and read-count metadata unavailable for {len(kpf_fallback_runs)} run(s) "
+                f"({', '.join(kpf_fallback_runs[:5])}) - falling back to 100-bp nominal k-mer scaling"
+            )
 
         # Stream per-run Arrow batches directly into target_counts.parquet via ParquetWriter (#19)
         pan_state_dir.mkdir(parents=True, exist_ok=True)
         tc_final = pan_state_dir / "target_counts.parquet"
         tc_tmp = pan_state_dir / f".target_counts.parquet.{os.getpid()}.tmp"
-        parsed_bp_cache: dict[str, list[tuple[str, float, float]]] = {}
         wrote_any_batch = False
 
         with pq.ParquetWriter(tc_tmp, TARGET_COUNTS_SCHEMA, compression="zstd") as writer:
             for r in rna_runs:
-                kpf = run_kpf[r.run_id]
-                raw_rows = parsed_bp_cache.get(r.run_id)
-                if raw_rows is None:
-                    bp_path = Path(stats_by_run[r.run_id]["bp_tsv"])
-                    raw_rows = []
-                    if bp_path.is_file():
-                        with open(bp_path, "r", encoding="utf-8") as fh_bp:
-                            reader = csv.DictReader(fh_bp, delimiter="\t")
-                            for row in reader:
-                                gid = str(row.get("gene") or "")
-                                if not gid or gid == _DECOY_SENTINEL or gid not in rep_target:
-                                    continue
-                                raw_rows.append((gid, float(row["midpoint_bp"]), float(row["uniq_bp"])))
-                    raw_rows.sort(key=lambda x: x[0])
-                    parsed_bp_cache[r.run_id] = raw_rows
+                denom_r = run_denom[r.run_id]
+                plat_r = max(0.10, run_plateau[r.run_id])
+                corr_rows = parsed_corr_cache.get(r.run_id, ())
 
                 m_rows = 0
                 c_tids: list[str] = []
@@ -942,15 +1092,16 @@ def run_logan_expression_cohort(
                 s_grp_acc = counts_by_sample_group.get(r.sample) if need_gene_tsv else None
                 in_samples = r.sample in counts_mat.columns
 
-                for gid, mid_bp, uniq_bp in raw_rows:
-                    tot_c = mid_bp / kpf
+                for gid, corr_mid_bp, corr_uniq_bp, mu_hat_g in corr_rows:
+                    tot_c = corr_mid_bp / denom_r
                     if tot_c <= 0.0:
                         continue
-                    uniq_c = uniq_bp / kpf
+                    uniq_c = corr_uniq_bp / denom_r
                     ambig_v = 0.25 * max(0.0, tot_c - uniq_c)
                     if gid in de_group_set and in_samples:
                         counts_mat.at[gid, r.sample] += tot_c
                         avar_mat.at[gid, r.sample] += ambig_v
+                        lam_sum_mat.at[gid, r.sample] += (mu_hat_g / plat_r)
                     if s_grp_acc is not None:
                         s_grp_acc[gid] = s_grp_acc.get(gid, 0.0) + tot_c
                     tgt = rep_target[gid]
@@ -1005,7 +1156,47 @@ def run_logan_expression_cohort(
                     pa.Table.from_pydict({f.name: [] for f in TARGET_COUNTS_SCHEMA}, schema=TARGET_COUNTS_SCHEMA)
                 )
         os.replace(tc_tmp, tc_final)
-        parsed_bp_cache.clear()
+        parsed_corr_cache.clear()
+
+        # Persist per-(sample, group_id) mean accession k-mer coverage + antisense flag for warm queries & diagnostics
+        n_runs_vec = pd.Series(
+            [max(1, int(runs_per_sample.get(s, 1))) for s in samples],
+            index=samples,
+            dtype=np.float64,
+        )
+        lam_by_sample_mat = lam_sum_mat.div(n_runs_vec, axis=1)
+        cov_final = pan_state_dir / "logan_gene_coverage.parquet"
+        cov_tmp = pan_state_dir / f".logan_gene_coverage.parquet.{os.getpid()}.tmp"
+        gids_arr = np.asarray(de_group_ids, dtype=object)
+        gene_ids_arr = np.asarray([rep_target[g].gene_id for g in de_group_ids], dtype=object)
+        as_arr = np.asarray([rep_target[g].gene_id in antisense_genes or g in antisense_genes for g in de_group_ids], dtype=bool)
+        cov_batches: list[pa.Table] = []
+        for s_col in samples:
+            cov_vals = lam_by_sample_mat[s_col].to_numpy(dtype=np.float64)
+            nz = cov_vals > 0.0
+            if np.any(nz):
+                n_nz = int(nz.sum())
+                cov_batches.append(
+                    pa.table(
+                        {
+                            "sample": pa.repeat(pa.scalar(str(s_col), pa.string()), n_nz),
+                            "group_id": pa.array(gids_arr[nz].tolist(), pa.string()),
+                            "gene_id": pa.array(gene_ids_arr[nz].tolist(), pa.string()),
+                            "kmer_coverage": pa.array(cov_vals[nz], pa.float64()),
+                            "antisense_overlap": pa.array(as_arr[nz], pa.bool_()),
+                        },
+                        schema=LOGAN_GENE_COVERAGE_SCHEMA,
+                    )
+                )
+        if cov_batches:
+            pq.write_table(pa.concat_tables(cov_batches), cov_tmp, compression="zstd")
+        else:
+            pq.write_table(
+                pa.Table.from_pydict({f.name: [] for f in LOGAN_GENE_COVERAGE_SCHEMA}, schema=LOGAN_GENE_COVERAGE_SCHEMA),
+                cov_tmp,
+                compression="zstd",
+            )
+        os.replace(cov_tmp, cov_final)
 
         if write_transcript_table or out_gene_abundances_tsv is not None:
             log(
@@ -1045,9 +1236,26 @@ def run_logan_expression_cohort(
 
     from .solver import de_with_uncertainty
 
+    fac_col, lvl_a, lvl_b = contrast_list
+    if fac_col in meta_idx.columns:
+        cond_series = meta_idx[fac_col].astype(str)
+        a_samps = [s for s in samples if cond_series.loc[s] == str(lvl_a)]
+        b_samps = [s for s in samples if cond_series.loc[s] == str(lvl_b)]
+    else:
+        a_samps, b_samps = samples, samples
+    cov_a = lam_by_sample_mat[a_samps].mean(axis=1) if a_samps else pd.Series(0.0, index=de_group_ids)
+    cov_b = lam_by_sample_mat[b_samps].mean(axis=1) if b_samps else pd.Series(0.0, index=de_group_ids)
+    max_arm_cov = pd.Series(np.maximum(cov_a.to_numpy(dtype=np.float64), cov_b.to_numpy(dtype=np.float64)), index=de_group_ids)
+    quant_mask = max_arm_cov > LOGAN_MIN_QUANTIFIABLE_KMER_COV
+
+    counts_for_de = counts_mat.copy()
+    counts_for_de.loc[~quant_mask, :] = 0.0
+    avar_for_de = avar_mat.copy()
+    avar_for_de.loc[~quant_mask, :] = 0.0
+
     de_raw = de_with_uncertainty(
-        counts_mat.T,
-        avar_mat.T,
+        counts_for_de.T,
+        avar_for_de.T,
         meta_idx,
         contrast_list,
         design=design,
@@ -1060,13 +1268,42 @@ def run_logan_expression_cohort(
         group_asms=grp_asms,
     )
 
+    n_below_cov_cutoff = 0
+    if not de_raw.empty:
+        grp_col = de_raw["group_id"].astype(str)
+        gcol = de_raw["gene_id"].astype(str)
+        cov_aligned = grp_col.map(max_arm_cov).fillna(0.0).to_numpy(dtype=np.float64)
+        q_aligned = cov_aligned > LOGAN_MIN_QUANTIFIABLE_KMER_COV
+        has_any_signal = grp_col.map(counts_mat.sum(axis=1)).fillna(0.0).to_numpy(dtype=np.float64) > 0.0
+        # Restore true corrected streamed_reads and base_mean proxy on excluded low-coverage genes while blanking DE inference
+        raw_streamed_ab = grp_col.map(counts_mat[a_samps + b_samps].sum(axis=1) if (a_samps or b_samps) else counts_mat.sum(axis=1)).fillna(0.0)
+        raw_mean_all = grp_col.map(counts_mat.mean(axis=1)).fillna(0.0)
+        below_mask = (~q_aligned) & (~de_raw["status"].isin(["genetically_absent", "structural_absence"]).to_numpy(dtype=bool))
+        n_below_cov_cutoff = int((below_mask & has_any_signal).sum())
+        de_raw = de_raw.copy()
+        de_raw.loc[below_mask, "streamed_reads"] = raw_streamed_ab[below_mask]
+        de_raw.loc[below_mask, "base_mean"] = raw_mean_all[below_mask]
+        for nan_col in ("log2fc", "lfc_se_deseq2", "lfc_se_total", "ci95_low", "ci95_high", "pvalue", "padj"):
+            if nan_col in de_raw.columns:
+                de_raw.loc[below_mask, nan_col] = np.nan
+        de_raw.loc[below_mask, "se_source"] = ""
+        de_raw.loc[below_mask, "status"] = np.where(
+            has_any_signal[below_mask],
+            "not_quantifiable_low_kmer_coverage",
+            "unexpressed",
+        )
+        is_as = gcol.isin(antisense_genes) | grp_col.isin(antisense_genes)
+        de_raw["logan_kmer_coverage"] = np.round(cov_aligned, 4)
+        de_raw["logan_quantifiable"] = q_aligned
+        de_raw["antisense_overlap"] = is_as.to_numpy(dtype=bool)
+
     zoom_candidates: set[str] = set()
     if not de_raw.empty:
         bm = de_raw["base_mean"].fillna(0.0) if "base_mean" in de_raw.columns else pd.Series(0.0, index=de_raw.index)
         padj = de_raw["padj"] if "padj" in de_raw.columns else pd.Series(np.nan, index=de_raw.index)
         lfc = de_raw["log2fc"].fillna(0.0).abs() if "log2fc" in de_raw.columns else pd.Series(0.0, index=de_raw.index)
         gcol = de_raw["gene_id"].astype(str)
-        is_as = gcol.isin(antisense_genes)
+        is_as = de_raw["antisense_overlap"] if "antisense_overlap" in de_raw.columns else gcol.isin(antisense_genes)
         is_border = (padj >= 0.001) & (padj <= 0.30)
         is_low = (bm > 0) & (bm < 50) & (lfc >= 0.5)
         zoom_candidates = set(gcol[is_as | is_border | is_low])
@@ -1105,6 +1342,11 @@ def run_logan_expression_cohort(
         f"Logan ExpressionLoop finished in {wall_s:.1f}s: "
         f"{unitig_stream_label} ({logan_wire_bytes / 1e6:.2f} MB unitigs vs {total_archive_bytes / 1e6:.2f} MB raw FASTQ)"
     )
+    n_anti_flagged = (
+        int(de_raw["antisense_overlap"].sum())
+        if (not de_raw.empty and "antisense_overlap" in de_raw.columns)
+        else len(antisense_genes)
+    )
     return {
         "de_raw": de_raw,
         "per_sample_rows": per_sample_rows,
@@ -1120,6 +1362,9 @@ def run_logan_expression_cohort(
         "wall_seconds": wall_s,
         "run_stats": run_stats,
         "kpf_fallback_runs": kpf_fallback_runs,
-        "n_antisense_genes": len(antisense_genes),
+        "kpf_unitig_est_runs": kpf_unitig_est_runs,
+        "kmer_cov_cutoff": LOGAN_MIN_QUANTIFIABLE_KMER_COV,
+        "n_below_kmer_cov_cutoff": n_below_cov_cutoff,
+        "n_antisense_genes": n_anti_flagged,
         "n_zoom_candidates": len(zoom_candidates),
     }

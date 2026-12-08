@@ -2382,9 +2382,45 @@ def run_warm_engine_query(
             if subset_clauses and core_asm_counts_q is not None and not core_asm_counts_q.empty:
                 core_asm_counts_q = core_asm_counts_q.reindex(meta_df.index).fillna(0.0)
 
+            logan_cov_pq = pan_state / "logan_gene_coverage.parquet"
+            logan_cov_mat_q: pd.DataFrame | None = None
+            logan_as_set_q: set[str] = set()
+            counts_for_q = counts
+            avar_for_q = avar
+            logan_max_arm_cov_q: pd.Series | None = None
+            if logan_cov_pq.is_file():
+                from .panexpr.logan_expr import LOGAN_MIN_QUANTIFIABLE_KMER_COV
+
+                cov_tbl = pq.read_table(logan_cov_pq).to_pandas()
+                if not cov_tbl.empty:
+                    logan_cov_mat_q = (
+                        cov_tbl.pivot_table(index="sample", columns="group_id", values="kmer_coverage", aggfunc="max")
+                        .reindex(index=counts.index, columns=counts.columns)
+                        .fillna(0.0)
+                    )
+                    if "antisense_overlap" in cov_tbl.columns:
+                        as_sub = cov_tbl[cov_tbl["antisense_overlap"].astype(bool)]
+                        logan_as_set_q = set(as_sub["gene_id"].astype(str)) | set(as_sub["group_id"].astype(str))
+                else:
+                    logan_cov_mat_q = pd.DataFrame(0.0, index=counts.index, columns=counts.columns)
+                cond_q_col = meta_df[fac].astype(str)
+                qa_s = [s for s in counts.index if cond_q_col.loc[s] == str(lvl_a)]
+                qb_s = [s for s in counts.index if cond_q_col.loc[s] == str(lvl_b)]
+                cov_qa = logan_cov_mat_q.loc[qa_s].mean(axis=0) if qa_s else pd.Series(0.0, index=counts.columns)
+                cov_qb = logan_cov_mat_q.loc[qb_s].mean(axis=0) if qb_s else pd.Series(0.0, index=counts.columns)
+                logan_max_arm_cov_q = pd.Series(
+                    np.maximum(cov_qa.to_numpy(dtype=np.float64), cov_qb.to_numpy(dtype=np.float64)),
+                    index=counts.columns,
+                )
+                q_ok_mask = logan_max_arm_cov_q > LOGAN_MIN_QUANTIFIABLE_KMER_COV
+                counts_for_q = counts.copy()
+                counts_for_q.loc[:, ~q_ok_mask] = 0.0
+                avar_for_q = avar.copy()
+                avar_for_q.loc[:, ~q_ok_mask] = 0.0
+
             raw_de, f_disp, f_sf = de_with_uncertainty(
-                counts,
-                avar,
+                counts_for_q,
+                avar_for_q,
                 meta_df,
                 contrast_list,
                 design=eff_design,
@@ -2397,6 +2433,24 @@ def run_warm_engine_query(
                 group_asms=gl.get("group_asms"),
                 core_asm_counts=core_asm_counts_q,
             )
+            if logan_max_arm_cov_q is not None and not raw_de.empty:
+                from .panexpr.logan_expr import LOGAN_MIN_QUANTIFIABLE_KMER_COV
+
+                grp_q = raw_de["group_id"].astype(str)
+                gcol_q = raw_de["gene_id"].astype(str)
+                cov_q_al = grp_q.map(logan_max_arm_cov_q).fillna(0.0).to_numpy(dtype=np.float64)
+                q_al_ok = cov_q_al > LOGAN_MIN_QUANTIFIABLE_KMER_COV
+                has_sig_q = grp_q.map(counts.sum(axis=0)).fillna(0.0).to_numpy(dtype=np.float64) > 0.0
+                below_q = (~q_al_ok) & (~raw_de["status"].isin(["genetically_absent", "structural_absence"]).to_numpy(dtype=bool))
+                raw_de = raw_de.copy()
+                for nan_c in ("log2fc", "lfc_se_deseq2", "lfc_se_total", "ci95_low", "ci95_high", "pvalue", "padj"):
+                    if nan_c in raw_de.columns:
+                        raw_de.loc[below_q, nan_c] = np.nan
+                raw_de.loc[below_q, "se_source"] = ""
+                raw_de.loc[below_q, "status"] = np.where(has_sig_q[below_q], "not_quantifiable_low_kmer_coverage", "unexpressed")
+                raw_de["logan_kmer_coverage"] = np.round(cov_q_al, 4)
+                raw_de["logan_quantifiable"] = q_al_ok
+                raw_de["antisense_overlap"] = (gcol_q.isin(logan_as_set_q) | grp_q.isin(logan_as_set_q)).to_numpy(dtype=bool)
 
             # Incorporate Stage-5 zoom evidence when target_counts_zoom.parquet + zoom_context.json exist (#66)
             zoom_evidence_used = False

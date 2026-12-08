@@ -61,6 +61,31 @@ def postprocess_panexpr_report_html(report_path: str | Path, loop_summary: dict[
         body_part = body_part.replace('<th class="num">% Skipped</th>', '<th class="num">Unitigs Skipped</th>', 1)
 
     banners: list[str] = []
+    if is_logan:
+        fb_runs = [str(x) for x in (loop_summary.get("kpf_fallback_runs") or []) if str(x)]
+        if fb_runs:
+            fb_esc = ", ".join(html.escape(s) for s in fb_runs[:8])
+            more_note = f" (+{len(fb_runs) - 8} more)" if len(fb_runs) > 8 else ""
+            banners.append(
+                '  <div class="section">'
+                '<p><span class="badge b-amber">Nominal Read-Length Scaling Warning</span> '
+                f'Read-length and read-count metadata were unavailable for {len(fb_runs)} Logan run(s) '
+                f'(<code>{fb_esc}{html.escape(more_note)}</code>), so ExpressionLoop used nominal 100-bp k-mer scaling. '
+                'Supply <code>read_count</code> and <code>base_count</code> in the manifest for exact absolute count scale.</p>'
+                '</div>\n'
+            )
+        n_low_cov = int(loop_summary.get("n_below_kmer_cov_cutoff", 0) or 0)
+        cov_cut = float(loop_summary.get("kmer_cov_cutoff", 0.5) or 0.5)
+        n_anti_rep = int((loop_summary.get("zoom") or {}).get("n_antisense_genes", 0) or 0)
+        if n_low_cov > 0 or n_anti_rep > 0:
+            banners.append(
+                '  <div class="section">'
+                '<p><span class="badge b-blue">Logan k=31 Coverage &amp; Strand Notes</span> '
+                f'Excluded {n_low_cov:,} expressed gene(s) with per-accession k-mer coverage &le; {cov_cut:.2f} across contrasted arms '
+                '(marked <code>not_quantifiable_low_kmer_coverage</code> in DE output), and flagged '
+                f'{n_anti_rep:,} opposite-strand overlapping gene(s) (<code>antisense_overlap=True</code>) where unstranded unitigs share sequence.</p>'
+                '</div>\n'
+            )
     holdout_kind = str(loop_summary.get("holdout_kind") or "").strip().lower()
     holdout_samples = [str(s) for s in (loop_summary.get("holdout_samples") or []) if str(s)]
     discovery_samples = [str(s) for s in (loop_summary.get("discovery_samples") or []) if str(s)]

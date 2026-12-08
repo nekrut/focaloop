@@ -201,11 +201,14 @@ def fetch_ena_run_lengths(
                 )
                 fb = sum(int(x) for x in re.split(r"[;,]", fb_raw) if x.strip().isdigit())
                 mates = 2 if lay == "PAIRED" else 1
-                read_len = (bc / (rc * mates)) if (rc > 0 and bc > 0) else 100.0
+                has_bc = rc > 0 and bc > 0
+                read_len = max(31.0, bc / (rc * mates)) if has_bc else 100.0
                 kmers_per_frag = max(2.0, mates * max(1.0, read_len - 30.0))
                 parsed_rows[acc] = {
                     "read_count": rc,
                     "base_count": bc,
+                    "has_base_count": has_bc,
+                    "spots_with_mates": rc if mates == 2 else 0,
                     "fastq_bytes": fb,
                     "layout": "PE" if mates == 2 else "SE",
                     "mates": mates,
@@ -258,4 +261,101 @@ def fetch_ena_run_lengths(
         with ThreadPoolExecutor(max_workers=min(int(max_workers), len(clean_runs))) as ex:
             for item in ex.map(_fetch_single, clean_runs):
                 out.update(item)
+
+    # Fallback and paired spots_with_mates enrichment via NCBI SRA RunInfo when ENA lacks base_count or for PE runs
+    need_ncbi = [
+        acc for acc in clean_runs
+        if acc not in out or not out[acc].get("has_base_count") or out[acc].get("layout") == "PE"
+    ]
+    if need_ncbi:
+        ncbi_meta = fetch_ncbi_sra_run_lengths(need_ncbi, timeout=min(float(timeout), 20.0))
+        for acc, nm in ncbi_meta.items():
+            cur = out.get(acc)
+            if cur is None or not cur.get("has_base_count"):
+                if cur is not None and int(cur.get("fastq_bytes", 0)) > 0 and int(nm.get("fastq_bytes", 0)) <= 0:
+                    nm = {**nm, "fastq_bytes": int(cur["fastq_bytes"])}
+                out[acc] = nm
+            elif cur.get("layout") == "PE" and int(nm.get("spots_with_mates", 0)) > 0:
+                swm = int(nm["spots_with_mates"])
+                rc = int(cur.get("read_count") or nm.get("read_count") or 0)
+                bc = int(cur.get("base_count") or nm.get("base_count") or 0)
+                if rc > 0 and bc > 0 and 0 < swm <= rc:
+                    mate_len = max(31.0, float(bc) / float(rc + swm))
+                    out[acc] = {
+                        **cur,
+                        "spots_with_mates": swm,
+                        "read_len": round(mate_len, 2),
+                        "kmers_per_frag": round(max(2.0, 2.0 * max(1.0, mate_len - 30.0)), 2),
+                    }
+    return out
+
+
+def fetch_ncbi_sra_run_lengths(
+    runs: Sequence[str],
+    timeout: float = 20.0,
+) -> dict[str, dict[str, Any]]:
+    """Query NCBI SRA RunInfo CSV in batches of 40 accessions for read_count, base_count, and spots_with_mates."""
+    import csv
+    import io
+    from .runners_expression import _request_ssrf_safe
+
+    clean_runs: list[str] = []
+    seen: set[str] = set()
+    for r in runs:
+        s = str(r or "").strip().upper()
+        if is_insdc_run(s) and s not in seen:
+            seen.add(s)
+            clean_runs.append(s)
+    if not clean_runs:
+        return {}
+
+    sess = _ipv4_session()
+    out: dict[str, dict[str, Any]] = {}
+    for off in range(0, len(clean_runs), 40):
+        chunk = clean_runs[off : off + 40]
+        url = f"https://trace.ncbi.nlm.nih.gov/Traces/sra-db-be/runinfo?acc={','.join(chunk)}"
+        try:
+            resp = _request_ssrf_safe(
+                sess,
+                "GET",
+                url,
+                disallow_loopback=False,
+                strict_allowlist=False,
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            for row in csv.DictReader(io.StringIO(resp.text)):
+                acc = str(row.get("Run") or "").strip().upper()
+                if not is_insdc_run(acc):
+                    continue
+                rc_s = str(row.get("spots") or "0").strip()
+                bc_s = str(row.get("bases") or "0").strip()
+                swm_s = str(row.get("spots_with_mates") or "0").strip()
+                sz_mb_s = str(row.get("size_MB") or "0").strip()
+                rc = int(rc_s) if rc_s.isdigit() else 0
+                bc = int(bc_s) if bc_s.isdigit() else 0
+                swm = int(swm_s) if swm_s.isdigit() else 0
+                sz_b = int(sz_mb_s) * 1_000_000 if sz_mb_s.isdigit() else 0
+                lay = str(row.get("LibraryLayout") or "").strip().upper()
+                mates = 2 if lay == "PAIRED" else 1
+                has_bc = rc > 0 and bc > 0
+                if has_bc:
+                    denom_mates = (rc + swm) if (mates == 2 and 0 < swm <= rc) else (rc * mates)
+                    rlen = max(31.0, float(bc) / float(max(1, denom_mates)))
+                else:
+                    rlen = 100.0
+                kpf = max(2.0, float(mates) * max(1.0, rlen - 30.0))
+                out[acc] = {
+                    "read_count": rc,
+                    "base_count": bc,
+                    "has_base_count": has_bc,
+                    "spots_with_mates": (swm if (mates == 2 and swm > 0) else (rc if mates == 2 else 0)),
+                    "fastq_bytes": sz_b,
+                    "layout": "PE" if mates == 2 else "SE",
+                    "mates": mates,
+                    "read_len": round(rlen, 2),
+                    "kmers_per_frag": round(kpf, 2),
+                }
+        except Exception:
+            continue
     return out

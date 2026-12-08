@@ -62,6 +62,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOFBF, 4 << 20);
 
     long long n_u = 0, kept_u = 0, tot_bp = 0, kept_bp = 0;
+    double total_kmer_mass = 0.0, kept_kmer_mass = 0.0;
     int have = 0;
     double ka = 1.0;
     size_t slen = 0;
@@ -71,10 +72,15 @@ int main(int argc, char **argv) {
             if (have) {
                 n_u++;
                 tot_bp += (long long)slen;
-                if (ka >= min_ka && slen >= 31) {
-                    long long ka100 = llround(ka * 100.0);
-                    if (ka100 < 1) ka100 = 1;
-                    emit_unitig_tiled(n_u - 1, ka100, seq, slen, &kept_u, &kept_bp);
+                if (slen >= 31) {
+                    double km = (ka > 0.0 ? ka : 0.0) * (double)(slen - 30);
+                    total_kmer_mass += km;
+                    if (ka >= min_ka) {
+                        kept_kmer_mass += km;
+                        long long ka100 = llround(ka * 100.0);
+                        if (ka100 < 1) ka100 = 1;
+                        emit_unitig_tiled(n_u - 1, ka100, seq, slen, &kept_u, &kept_bp);
+                    }
                 }
             }
             have = 1;
@@ -103,14 +109,21 @@ int main(int argc, char **argv) {
     if (have) {
         n_u++;
         tot_bp += (long long)slen;
-        if (ka >= min_ka && slen >= 31) {
-            long long ka100 = llround(ka * 100.0);
-            if (ka100 < 1) ka100 = 1;
-            emit_unitig_tiled(n_u - 1, ka100, seq, slen, &kept_u, &kept_bp);
+        if (slen >= 31) {
+            double km = (ka > 0.0 ? ka : 0.0) * (double)(slen - 30);
+            total_kmer_mass += km;
+            if (ka >= min_ka) {
+                kept_kmer_mass += km;
+                long long ka100 = llround(ka * 100.0);
+                if (ka100 < 1) ka100 = 1;
+                emit_unitig_tiled(n_u - 1, ka100, seq, slen, &kept_u, &kept_bp);
+            }
         }
     }
     free(seq);
-    fprintf(stderr, "{\"n_unitigs\": %lld, \"kept_unitigs\": %lld, \"total_bp\": %lld, \"kept_bp\": %lld}\n",
-            n_u, kept_u, tot_bp, kept_bp);
+    fprintf(stderr,
+            "{\"n_unitigs\": %lld, \"kept_unitigs\": %lld, \"total_bp\": %lld, \"kept_bp\": %lld, "
+            "\"total_kmer_mass\": %.2f, \"kept_kmer_mass\": %.2f}\n",
+            n_u, kept_u, tot_bp, kept_bp, total_kmer_mass, kept_kmer_mass);
     return 0;
 }

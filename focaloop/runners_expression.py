@@ -936,21 +936,29 @@ def _ena_row_to_meta(erow: dict[str, str], files_len: int, files_bytes: int, rea
     mates = 2 if is_pe else 1
     bc_raw = str(erow.get("base_count") or "0").strip()
     base_count = int(bc_raw) if bc_raw.isdigit() else 0
-    if read_count > 0 and base_count > 0:
-        rlen = max(31.0, float(base_count) / float(read_count * mates))
+    swm_raw = str(erow.get("spots_with_mates") or "").strip()
+    swm = int(swm_raw) if swm_raw.isdigit() else (int(read_count) if is_pe else 0)
+    has_bc = read_count > 0 and base_count > 0
+    if has_bc:
+        denom_mates = (read_count + swm) if (is_pe and 0 < swm <= read_count) else (read_count * mates)
+        rlen = max(31.0, float(base_count) / float(max(1, denom_mates)))
         kpf = max(2.0, float(mates) * max(1.0, rlen - 30.0))
     else:
         rlen = 100.0
         kpf = float(mates * 70.0)
-    return {
+    meta_out: dict[str, Any] = {
         "read_count": int(read_count),
         "base_count": int(base_count),
+        "has_base_count": bool(has_bc),
         "fastq_bytes": int(files_bytes),
         "layout": "PE" if is_pe else "SE",
         "mates": mates,
         "read_len": round(rlen, 2),
         "kmers_per_frag": round(kpf, 2),
     }
+    if swm_raw.isdigit():
+        meta_out["spots_with_mates"] = int(swm)
+    return meta_out
 
 
 def _parse_explicit_layout(raw_layout: str) -> str | None:
@@ -1209,7 +1217,8 @@ def resolve_expression_manifest(
         mate2 = _pick_col(row, ("mate2_url", "fastq_2", "mate2"))
         strategy = _pick_col(row, ("strategy", "library_strategy"), "RNA-Seq")
         read_count_raw = _pick_col(row, ("read_count", "spots", "n_reads"), "0")
-        read_count = int(read_count_raw) if read_count_raw.isdigit() else 0
+        manifest_read_count = int(read_count_raw) if read_count_raw.isdigit() else 0
+        read_count = manifest_read_count
         explicit_run_id = _sanitize_leading_dash(_pick_col(row, ("run_id",), ""))
 
         sample_lane_seq[sample_id] = sample_lane_seq.get(sample_id, 0) + 1
@@ -1397,8 +1406,18 @@ def resolve_expression_manifest(
         run_extra: dict[str, Any] = dict(cov_extra)
         run_extra["_source_kind"] = source_kind
         run_extra["_disallow_loopback"] = bool(eff_disallow)
+        run_extra["_explicit_read_count"] = bool(
+            manifest_read_count > 0 or (ena_meta_entry is not None and int(ena_meta_entry.get("read_count", 0)) > 0)
+        )
         if ena_meta_entry is not None:
             run_extra["_ena_meta"] = ena_meta_entry
+        elif manifest_read_count > 0 and row.get("base_count"):
+            run_extra["_ena_meta"] = _ena_row_to_meta(
+                row,
+                files_len=len(files),
+                files_bytes=sum(f.bytes for f in files),
+                read_count=manifest_read_count,
+            )
 
         runs.append(
             Run(
@@ -1632,6 +1651,12 @@ def _format_de_table(
             "converged": bool(converged),
         }
     )
+    if "logan_kmer_coverage" in df.columns:
+        out["logan_kmer_coverage"] = df["logan_kmer_coverage"].astype(float)
+    if "logan_quantifiable" in df.columns:
+        out["logan_quantifiable"] = df["logan_quantifiable"].fillna(False).astype(bool)
+    if "antisense_overlap" in df.columns:
+        out["antisense_overlap"] = df["antisense_overlap"].fillna(False).astype(bool)
     return out.sort_values(["padj", "pvalue", "gene_id"], ascending=[True, True, True], na_position="last").reset_index(drop=True)
 
 
@@ -2207,11 +2232,16 @@ def run_expressionloop_galaxy(
                     "zoom": {
                         "n_antisense_genes": logan_res["n_antisense_genes"],
                         "n_zoom_candidates": logan_res["n_zoom_candidates"],
+                        "n_below_kmer_cov_cutoff": logan_res.get("n_below_kmer_cov_cutoff", 0),
+                        "kmer_cov_cutoff": logan_res.get("kmer_cov_cutoff", 0.5),
                     },
                     "zoom_ran": False,
                     "holdout_saved": False,
                     "holdout_kind": "non_inferential",
                     "kpf_fallback_runs": logan_res.get("kpf_fallback_runs", []),
+                    "kpf_unitig_est_runs": logan_res.get("kpf_unitig_est_runs", []),
+                    "kmer_cov_cutoff": logan_res.get("kmer_cov_cutoff", 0.5),
+                    "n_below_kmer_cov_cutoff": logan_res.get("n_below_kmer_cov_cutoff", 0),
                     "logan_runs": logan_res["run_stats"],
                 }
                 contrast_pretty = f"{fac}: {lvl_a} vs {lvl_b}"
@@ -2434,6 +2464,10 @@ def run_expressionloop_galaxy(
         floor_val = int(min_mapped_per_sample) if (min_mapped_per_sample is not None and min_mapped_per_sample > 0) else None
         ceil_val = int(max_mapped_per_sample) if (max_mapped_per_sample is not None and max_mapped_per_sample > 0) else None
         eff_delta_lfc_stop = float(delta_lfc_stop) if adaptive_stop else -1.0
+        if not adaptive_stop:
+            for r_ds in disc_manifest.runs:
+                if r_ds.extra is not None:
+                    r_ds.extra["_no_xsra_holdout"] = True
         loop_cfg = LoopConfig(
             contrast=contrast_list,
             design=design,

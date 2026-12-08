@@ -36,37 +36,79 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO))
 
+from focaloop.panexpr.logan_expr import LOGAN_MIN_QUANTIFIABLE_KMER_COV  # noqa: E402
 from focaloop.panexpr.solver import DE_EXCLUDED_BIOTYPES, de_with_uncertainty  # noqa: E402
 
-_STATE: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
+_STATE: dict[str, tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame | None]] = {}
 
 
-def load_route(state_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series]:
-    """Gene-level counts and placement variance (samples x genes), as the DE step consumes them."""
+def load_route(state_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.DataFrame | None]:
+    """Gene-level counts, placement variance, condition, and optional Logan k-mer coverage (samples x genes)."""
     t = pq.read_table(state_dir / "panexpr_state" / "target_counts.parquet").to_pandas()
     bt = t["biotype"].astype(str)
     t = t[~bt.str.startswith("decoy") & ~bt.isin(set(DE_EXCLUDED_BIOTYPES))]
     counts = t.pivot_table(index="sample", columns="group_id", values="effective_count", aggfunc="sum").fillna(0.0)
     avar = t.pivot_table(index="sample", columns="group_id", values="group_assignment_variance", aggfunc="sum").fillna(0.0)
     cond = t.drop_duplicates("sample").set_index("sample")["condition"]
-    return counts, avar.reindex(index=counts.index, columns=counts.columns).fillna(0.0), cond.reindex(counts.index)
+    cov_pq = state_dir / "panexpr_state" / "logan_gene_coverage.parquet"
+    kcov: pd.DataFrame | None = None
+    if cov_pq.is_file():
+        ct = pq.read_table(cov_pq).to_pandas()
+        if not ct.empty:
+            kcov = ct.pivot_table(index="sample", columns="group_id", values="kmer_coverage", aggfunc="max")
+        else:
+            kcov = pd.DataFrame(0.0, index=counts.index, columns=counts.columns)
+        kcov = kcov.reindex(index=counts.index, columns=counts.columns).fillna(0.0)
+    return counts, avar.reindex(index=counts.index, columns=counts.columns).fillna(0.0), cond.reindex(counts.index), kcov
 
 
-def de(counts: pd.DataFrame, avar: pd.DataFrame, meta: pd.DataFrame, contrast: list[str], design: str = "~condition") -> pd.DataFrame:
+def de(
+    counts: pd.DataFrame,
+    avar: pd.DataFrame,
+    meta: pd.DataFrame,
+    contrast: list[str],
+    design: str = "~condition",
+    kcov: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    c_use = counts
+    a_use = avar
+    quant_ok: pd.Series | None = None
+    if kcov is not None:
+        fac, lvl_a, lvl_b = contrast
+        cond_col = meta.loc[counts.index, fac].astype(str)
+        a_s = [s for s in counts.index if cond_col.loc[s] == str(lvl_a)]
+        b_s = [s for s in counts.index if cond_col.loc[s] == str(lvl_b)]
+        k_sub = kcov.reindex(index=counts.index, columns=counts.columns).fillna(0.0)
+        ca = k_sub.loc[a_s].mean(axis=0) if a_s else pd.Series(0.0, index=counts.columns)
+        cb = k_sub.loc[b_s].mean(axis=0) if b_s else pd.Series(0.0, index=counts.columns)
+        max_cov = pd.Series(np.maximum(ca.to_numpy(dtype=float), cb.to_numpy(dtype=float)), index=counts.columns)
+        quant_ok = max_cov > LOGAN_MIN_QUANTIFIABLE_KMER_COV
+        c_use = counts.copy()
+        c_use.loc[:, ~quant_ok] = 0.0
+        a_use = avar.copy()
+        a_use.loc[:, ~quant_ok] = 0.0
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return de_with_uncertainty(counts, avar, meta, contrast, design, None, None, None, 1, 20.0)
+        out = de_with_uncertainty(c_use, a_use, meta, contrast, design, None, None, None, 1, 20.0)
+    if quant_ok is not None and not out.empty:
+        q_al = out["group_id"].astype(str).map(quant_ok).fillna(False).to_numpy(dtype=bool)
+        has_sig = out["group_id"].astype(str).map(counts.sum(axis=0)).fillna(0.0).to_numpy(dtype=float) > 0.0
+        out = out.copy()
+        out.loc[~q_al, ["log2fc", "lfc_se_deseq2", "lfc_se_total", "ci95_low", "ci95_high", "pvalue", "padj"]] = np.nan
+        out.loc[~q_al, "status"] = np.where(has_sig[~q_al], "not_quantifiable_low_kmer_coverage", "unexpressed")
+    return out
 
 
 def _null_split(task: tuple[str, int, int]) -> dict:
     route, seed, n_arm = task
-    counts, avar = _STATE[route]
+    counts, avar, kcov = _STATE[route]
     rng = np.random.default_rng(seed)
     wt = [s for s in counts.index if s.startswith("wt")]
     pick = list(rng.choice(wt, 2 * n_arm, replace=False))
     a, b = pick[:n_arm], pick[n_arm:]
     meta = pd.DataFrame({"condition": ["a"] * n_arm + ["b"] * n_arm}, index=a + b)
-    d = de(counts.loc[a + b], avar.loc[a + b], meta, ["condition", "a", "b"])
+    k_sub = kcov.loc[a + b] if kcov is not None else None
+    d = de(counts.loc[a + b], avar.loc[a + b], meta, ["condition", "a", "b"], kcov=k_sub)
     p = d["pvalue"].to_numpy(dtype=float)
     q = d["padj"].to_numpy(dtype=float)
     ok = ~np.isnan(p)
@@ -176,7 +218,7 @@ def main() -> None:
             routes[name] = load_route(sd)
     if "logan" not in routes or "raw_full" not in routes:
         raise SystemExit("need both logan/ and raw_full/ state directories")
-    lg_counts, lg_avar, cond = routes["logan"]
+    lg_counts, lg_avar, cond, lg_kcov = routes["logan"]
     samples = list(lg_counts.index)
     meta = pd.DataFrame({"condition": cond.loc[samples].astype(str)}, index=samples)
     contrast = ["condition", "snf2", "wt"]
@@ -184,10 +226,16 @@ def main() -> None:
 
     # ---- Layer 2: real contrast through each route ----
     tables = {}
-    for name, (c, a, _cnd) in routes.items():
-        tables[name] = de(c.loc[samples], a.loc[samples], meta, contrast)
+    for name, (c, a, _cnd, kc) in routes.items():
+        tables[name] = de(c.loc[samples], a.loc[samples], meta, contrast, kcov=(kc.loc[samples] if kc is not None else None))
     scaled = lg_counts * args.kpf_wrong_factor
-    tables["logan_wrong_read_length"] = de(scaled.loc[samples], (lg_avar * args.kpf_wrong_factor ** 2).loc[samples], meta, contrast)
+    tables["logan_wrong_read_length"] = de(
+        scaled.loc[samples],
+        (lg_avar * args.kpf_wrong_factor ** 2).loc[samples],
+        meta,
+        contrast,
+        kcov=(lg_kcov.loc[samples] if lg_kcov is not None else None),
+    )
     out["layer2_contrast_snf2_vs_wt"] = {
         "calls": {k: int((v["padj"] < 0.05).sum()) for k, v in tables.items()},
         "tested": {k: int(v["padj"].notna().sum()) for k, v in tables.items()},
@@ -211,14 +259,14 @@ def main() -> None:
     out["layer2_route_effect_paired"] = route_effect(lg_counts, routes["raw_full"][0], samples)
 
     # ---- Layer 3: mock-group null among wild-type replicates ----
-    _STATE["logan"] = (lg_counts, lg_avar)
-    _STATE["raw_full"] = routes["raw_full"][:2]
-    _STATE["logan_wrong_read_length"] = (scaled, lg_avar * args.kpf_wrong_factor ** 2)
+    _STATE["logan"] = (lg_counts, lg_avar, lg_kcov)
+    _STATE["raw_full"] = (routes["raw_full"][0], routes["raw_full"][1], routes["raw_full"][3])
+    _STATE["logan_wrong_read_length"] = (scaled, lg_avar * args.kpf_wrong_factor ** 2, lg_kcov)
     if "raw_default" in routes:
-        _STATE["raw_default"] = routes["raw_default"][:2]
+        _STATE["raw_default"] = (routes["raw_default"][0], routes["raw_default"][1], routes["raw_default"][3])
     for name in args.extra_routes:
         if name in routes:
-            _STATE[name] = routes[name][:2]
+            _STATE[name] = (routes[name][0], routes[name][1], routes[name][3])
     tasks = [(r, 1000 + i, args.n_arm) for r in _STATE for i in range(args.splits)]
     with Pool(args.workers) as pool:
         res = pool.map(_null_split, tasks)

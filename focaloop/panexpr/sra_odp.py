@@ -100,7 +100,7 @@ class SpotBlockPlan:
     def __post_init__(self) -> None:
         n_blocks = max(1, -(-self.n_spots // self.block_spots))
         blocks = list(range(n_blocks))
-        if n_blocks == 1:
+        if n_blocks == 1 or self.holdout_fraction <= 0.0:
             self.holdout, disc = [], blocks
         else:
             # exactly round(10 %) of the blocks, chosen by keyed hash (deterministic, unpredictable by position)
@@ -218,7 +218,8 @@ class XsraRunStream:
         self.run = run
         self._read_count_known = (plan is not None) or (int(run.read_count) > 0)
         est_spots = max(1, int(run.read_count)) if int(run.read_count) > 0 else max(1, int(run.total_bytes) // 120)
-        self.plan = plan or SpotBlockPlan(run.run_id, est_spots)
+        eff_hold_frac = 0.0 if bool((run.extra or {}).get("_no_xsra_holdout")) else HOLDOUT_FRACTION
+        self.plan = plan or SpotBlockPlan(run.run_id, est_spots, holdout_fraction=eff_hold_frac)
         self._holdout = set(self.plan.holdout)
         self.bytes_per_spot = run.total_bytes / max(1, self.plan.n_spots)
         self.threads = int(threads) if threads is not None else int(os.environ.get("PANEXPR_XSRA_THREADS", "4"))
