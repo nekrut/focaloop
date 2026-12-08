@@ -166,10 +166,11 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--kpf-wrong-factor", type=float, default=21.0 / 70.0,
                     help="scale applied to Logan counts to emulate the read-length fallback (true k-mers per read / assumed)")
+    ap.add_argument("--extra-routes", nargs="*", default=[], help="further run directories under --root to compare with raw_full")
     args = ap.parse_args()
 
     routes = {}
-    for name in ("logan", "raw_full", "raw_default"):
+    for name in ("logan", "raw_full", "raw_default", *args.extra_routes):
         sd = args.root / name / "state"
         if (sd / "panexpr_state" / "target_counts.parquet").is_file():
             routes[name] = load_route(sd)
@@ -196,6 +197,9 @@ def main() -> None:
     if "raw_default" in tables:
         out["layer2_contrast_snf2_vs_wt"]["raw_default_vs_raw_full"] = compare_tables(tables["raw_default"], tables["raw_full"], "raw_default", "raw_full")
         out["layer2_contrast_snf2_vs_wt"]["logan_vs_raw_default"] = compare_tables(tables["logan"], tables["raw_default"], "logan", "raw_default")
+    for name in args.extra_routes:
+        if name in tables:
+            out["layer2_contrast_snf2_vs_wt"][f"{name}_vs_raw_full"] = compare_tables(tables[name], tables["raw_full"], name, "raw_full")
     # the deleted gene itself
     snf2 = {}
     for k, v in tables.items():
@@ -212,6 +216,9 @@ def main() -> None:
     _STATE["logan_wrong_read_length"] = (scaled, lg_avar * args.kpf_wrong_factor ** 2)
     if "raw_default" in routes:
         _STATE["raw_default"] = routes["raw_default"][:2]
+    for name in args.extra_routes:
+        if name in routes:
+            _STATE[name] = routes[name][:2]
     tasks = [(r, 1000 + i, args.n_arm) for r in _STATE for i in range(args.splits)]
     with Pool(args.workers) as pool:
         res = pool.map(_null_split, tasks)
