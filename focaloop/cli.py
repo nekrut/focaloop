@@ -712,6 +712,8 @@ def cmd_metaloop(a: argparse.Namespace) -> int:
             state_dir=a.state_dir,
             state_archive=a.state_archive,
             threads=a.threads,
+            logan_mode=a.logan_mode,
+            logan_min_ka=a.logan_min_ka,
             max_byte_fraction=a.max_byte_fraction,
             adaptive_stop=a.adaptive_stop,
             enable_bio_holdout=a.enable_bio_holdout,
@@ -922,7 +924,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-byte-fraction",
         type=float,
         default=None,
-        help="max archive fraction (default: 0.12 with adaptive stopping, or 1.0 with --no-adaptive-stop)",
+        help="max archive fraction (default: 1.0, allowing up to 100 percent of archive while stopping earlier on convergence)",
     )
     pe.add_argument("--v-tech-target", type=float, default=0.25, help="median V_tech/(V_tech+V_bio) stop gate")
     pe.add_argument("--delta-lfc-stop", type=float, default=0.05)
@@ -1009,7 +1011,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-byte-fraction",
         type=float,
         default=None,
-        help="max file fraction to read (0.005 to 1.0, default: 0.12 with adaptive stopping, or 1.0 with --no-adaptive-stop)",
+        help="max file fraction to read (0.005 to 1.0, default: 1.0, allowing up to 100 percent of archive while stopping earlier on convergence)",
     )
     el.add_argument("--v-tech-target", type=float, default=0.25, help="target sequencing-noise share of total variance")
     el.add_argument("--delta-lfc-stop", type=float, default=0.05)
@@ -1390,6 +1392,18 @@ def build_parser() -> argparse.ArgumentParser:
     ml.add_argument("--contamination-weight", type=float, default=2.0)
     ml.add_argument("--ani-threshold", type=float, default=0.95)
     ml.add_argument("--build-gene-catalog", action="store_true")
+    ml.add_argument(
+        "--logan-mode",
+        choices=("auto", "logan_only", "off"),
+        default="auto",
+        help="stream pre-assembled Logan k=31 unitigs with abundance weighting for public SRA/ENA shotgun runs when available",
+    )
+    ml.add_argument(
+        "--logan-min-ka",
+        type=float,
+        default=0.0,
+        help="minimum k-mer abundance (ka) cutoff for MetaLoop Logan unitigs (default: 0.0)",
+    )
     ml.add_argument("--max-byte-fraction", type=float, default=1.0, help="maximum fraction of each FASTQ stream to read (0.05 to 1.0)")
     ml.add_argument("--adaptive-stop", action="store_true", dest="adaptive_stop", default=True, help="halt read waves early once Good-Turing unseen singleton fraction and composition stabilize")
     ml.add_argument("--no-adaptive-stop", action="store_false", dest="adaptive_stop", help="disable wave stopping and process full input")

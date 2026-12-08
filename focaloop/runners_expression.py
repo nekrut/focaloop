@@ -1676,8 +1676,8 @@ def _init_empty_ledger(store: FocaloopStateStore, alpha_budget: float = 0.05) ->
     return HypothesisLedger.from_store(store, alpha_budget=alpha_budget)
 
 
-# P0.1 prepared constant: keep shipped default byte cap at 0.12 pending explicit owner approval.
-DEFAULT_EXPRESSION_MAX_BYTE_FRACTION: float = 0.12
+# P0.1 owner-approved default archive byte cap (1.0 = up to 100 percent of archive with adaptive early stopping).
+DEFAULT_EXPRESSION_MAX_BYTE_FRACTION: float = 1.0
 
 
 def resolve_effective_max_byte_fraction(
@@ -1687,10 +1687,10 @@ def resolve_effective_max_byte_fraction(
 ) -> tuple[float, bool]:
     """Resolve effective archive byte-fraction ceiling and whether user explicitly set a cap.
 
-    When ``--no-adaptive-stop`` (``adaptive_stop=False``) is requested without an explicit
-    ``--max-byte-fraction``, lift the byte cap to ``1.0`` (100 percent of archive) so
-    ``--no-adaptive-stop`` streams full depth. When ``adaptive_stop=True`` and no explicit
-    cap is supplied, use ``DEFAULT_EXPRESSION_MAX_BYTE_FRACTION`` (currently ``0.12``).
+    When no explicit ``--max-byte-fraction`` is supplied, use
+    ``DEFAULT_EXPRESSION_MAX_BYTE_FRACTION`` (``1.0``) when ``adaptive_stop=True`` and
+    ``1.0`` when ``adaptive_stop=False`` so runs never stop on ``budget_cap_reached``
+    unless the caller explicitly set ``--max-byte-fraction``.
     """
     if max_byte_fraction is None:
         return (DEFAULT_EXPRESSION_MAX_BYTE_FRACTION if bool(adaptive_stop) else 1.0), False

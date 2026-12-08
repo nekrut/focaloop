@@ -176,11 +176,7 @@ focaloop expressionloop
     #end if
     $advanced_options.enable_bio_holdout
     #if str($advanced_options.budget_preset.preset) == "auto"
-        #if str($input_source.source_type) == "public_accessions"
-            --max-byte-fraction 0.12
-        #else
-            --max-byte-fraction 1.0
-        #end if
+        --max-byte-fraction 1.0
         --v-tech-target 0.25
         --delta-lfc-stop 0.05
     #elif str($advanced_options.budget_preset.preset) == "adaptive_12"
@@ -201,6 +197,9 @@ focaloop expressionloop
         --delta-lfc-stop $advanced_options.budget_preset.delta_lfc_stop
         #if str($advanced_options.budget_preset.min_mapped_per_sample).strip() not in ("", "0")
             --min-mapped-per-sample $advanced_options.budget_preset.min_mapped_per_sample
+        #end if
+        #if str($advanced_options.budget_preset.max_mapped_per_sample).strip() not in ("", "0")
+            --max-mapped-per-sample $advanced_options.budget_preset.max_mapped_per_sample
         #end if
     #end if
     #if str($advanced_options.rescue_mode) == "off"
@@ -554,8 +553,8 @@ ${clean_key}${tab}${$tab.join($cells)}
                 </when>
             </conditional>
             <conditional name="budget_preset">
-                <param name="preset" type="select" label="Read-depth budget" help="Automatic reads up to 100% of local History files (stopping earlier on convergence) and caps remote SRA/ENA streaming at 12% per archive.">
-                    <option value="auto" selected="true">Automatic (up to 100% for History files, 12% cap for remote runs)</option>
+                <param name="preset" type="select" label="Read-depth budget" help="Automatic allows up to 100% of each local or remote archive while stopping earlier once technical variance and fold changes converge above the per-sample mapped floor.">
+                    <option value="auto" selected="true">Automatic (adaptive stopping up to 100% per archive)</option>
                     <option value="adaptive_12">Adaptive fast (12% cap per file)</option>
                     <option value="adaptive_30">Adaptive high-precision (30% cap per file)</option>
                     <option value="full">Uncapped adaptive (up to 100% per file)</option>
@@ -570,6 +569,7 @@ ${clean_key}${tab}${$tab.join($cells)}
                     <param argument="--v-tech-target" type="float" min="0.02" max="0.90" value="0.25" label="Sequencing-noise stopping threshold" help="Target median share of technical sequencing noise relative to total variance."/>
                     <param argument="--delta-lfc-stop" type="float" min="0.005" max="0.50" value="0.05" label="Fold-change stability threshold" help="Maximum median shift in log2 fold change between consecutive waves before stopping."/>
                     <param argument="--min-mapped-per-sample" type="integer" min="0" value="0" label="Minimum mapped reads per sample (0 = automatic)" help="Per-sample mapped read floor before early stopping is allowed."/>
+                    <param argument="--max-mapped-per-sample" type="integer" min="0" value="0" label="Maximum mapped reads per sample (0 = unlimited)" help="Optional hard ceiling on mapped fragments per sample across raw-read waves."/>
                 </when>
             </conditional>
             <param argument="--filter-mode" name="rescue_mode" type="select" label="Extra pass for borderline and low-count genes" help="Scans one extra read slice through a fast k-mer filter to boost borderline genes while skipping saturated housekeeping transcripts.">

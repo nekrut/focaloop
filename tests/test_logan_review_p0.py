@@ -58,11 +58,11 @@ def _write_synthetic_expr_cohort(tmp_path: Path, n_reads_per_sample: int = 12_00
 
 
 def test_p0_1_and_p0_2_byte_cap_resolution() -> None:
-    """Default byte cap stays 0.12 pending P0.1 approval, while --no-adaptive-stop lifts unspecified cap to 1.0."""
-    assert math.isclose(DEFAULT_EXPRESSION_MAX_BYTE_FRACTION, 0.12)
+    """Default byte cap is 1.0 (owner-approved P0.1), and --no-adaptive-stop also resolves unspecified cap to 1.0."""
+    assert math.isclose(DEFAULT_EXPRESSION_MAX_BYTE_FRACTION, 1.0)
 
     eff_default, explicit_default = resolve_effective_max_byte_fraction(None, adaptive_stop=True)
-    assert math.isclose(eff_default, 0.12)
+    assert math.isclose(eff_default, 1.0)
     assert explicit_default is False
 
     eff_no_adapt, explicit_no_adapt = resolve_effective_max_byte_fraction(None, adaptive_stop=False)
@@ -89,8 +89,30 @@ def test_p0_1_and_p0_2_byte_cap_resolution() -> None:
 
 
 def test_p0_2_no_adaptive_stop_streams_full_archive_end_to_end(tmp_path: Path, capsys) -> None:
-    """--no-adaptive-stop with no explicit --max-byte-fraction must read full archive depth, not 12%."""
+    """Default run and --no-adaptive-stop with no explicit --max-byte-fraction never stop on budget_cap_reached."""
     ref_fa, gtf, manifest_p = _write_synthetic_expr_cohort(tmp_path, n_reads_per_sample=25_000)
+
+    meta_def = run_expressionloop_galaxy(
+        manifest_path=manifest_p,
+        ref_fasta=ref_fa,
+        ref_gtf=gtf,
+        contrast="condition:treated:control",
+        out_de=tmp_path / "def_de.tsv",
+        out_report=tmp_path / "def_report.html",
+        state_dir=tmp_path / "def_state",
+        allow_local_manifest_paths=True,
+        logan_mode="off",
+        adaptive_stop=True,
+        max_byte_fraction=None,
+        enable_zoom=False,
+        kernel_names=["mappy"],
+        n_tournament_reads=1_000,
+        threads=2,
+    )
+    ls_def = meta_def["loop_summary"]
+    assert math.isclose(ls_def["max_byte_fraction_effective"], 1.0)
+    assert ls_def["user_set_max_byte_fraction"] is False
+    assert ls_def["stop_reason"] not in ("budget_cap_reached", "converged_at_budget_cap")
 
     meta_full = run_expressionloop_galaxy(
         manifest_path=manifest_p,

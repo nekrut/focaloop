@@ -267,8 +267,8 @@ def _predict_logan_worker_ram(aligner_name: str, targets_bp: int) -> int:
     if aligner_name == "bwa-mem2":
         return int(6.0 * bp + (128 << 20))
     if aligner_name == "bwa":
-        return int(2.5 * bp + (96 << 20))
-    return int(3.5 * bp + (96 << 20))
+        return int(3.5 * bp + (256 << 20))
+    return int(4.0 * bp + (128 << 20))
 
 
 def _select_unitig_aligner(
@@ -328,7 +328,7 @@ def _build_aligner_index(aligner_name: str, aligner_bin: str, tx_fa: Path, log: 
                     )
                 log(f"bwa-mem2 index ready in {time.time() - t0:.1f}s")
     elif aligner_name == "bwa":
-        marker = Path(str(tx_fa) + ".bwt")
+        marker = Path(str(tx_fa) + ".sa")
         if marker.is_file() and marker.stat().st_size > 0:
             return
         with _INDEX_LOCK:
@@ -835,8 +835,9 @@ def run_logan_expression_cohort(
     kpf_unitig_est_runs: list[str] = []
 
     try:
+        live_budget = int(ram_budget_bytes if ram_budget_bytes is not None else available_ram_bytes())
         worker_ram = _predict_logan_worker_ram(aligner_name, targets_bp)
-        ram_cap_workers = max(1, int(0.75 * budget) // max(1, worker_ram))
+        ram_cap_workers = max(1, int(0.65 * live_budget) // max(1, worker_ram))
         cpu_cap_workers = max(1, min(10, threads // 2 if threads >= 4 else 1))
         n_workers = max(1, min(len(unique_runs), ram_cap_workers, cpu_cap_workers))
 

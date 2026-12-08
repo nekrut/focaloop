@@ -113,15 +113,15 @@ Small set, cheap to rerun on every candidate fix:
 | `V01_tb_isolates` (the three already run) | Short-unitig mapping loss |
 | `V07_minority_mixtures` | Minority-variant sensitivity |
 
-**Fix gate.** The panel starts when a single Focaloop commit meets all of these:
+**Fix gate (confirmed by Anton on 2026-12-08).** The panel starts when a single Focaloop commit meets all of these:
 
-| Measure | Bar | Now |
+| Measure | Bar | Baseline (`cf7599d`) |
 |---|---|---|
 | Logan fold-change slope against full-depth reads (yeast, airway, Bottomly) | 0.9–1.1 | 1.40 on yeast |
 | Logan/raw count ratio for genes with k-mer coverage above 0.5, after correction | within 15% of 1 | 0.40–0.84 |
 | Genes below the coverage cut-off | flagged as not quantifiable, excluded from DE | silently attenuated |
-| Null p-values below 0.05 in wild-type splits | no more than 1 point above the reads route | 5.9% versus 5.7% |
-| Isolated fixed SNV recall against the baseline (TB) | at least 0.98, precision at least 0.97 | 0.93–0.95 |
+| Null p-values below 0.05 in wild-type / within-strain splits (on shared quantifiable genes with k-mer coverage > 0.5, plus mean BH false calls <= reads) | no more than 1 point above the reads route and BH false calls <= reads | 5.9% versus 5.7% |
+| Isolated fixed SNV recall against the baseline (TB) | two-tier: at least 0.98 on Marin-callable (non-PE/PPE/IS6110) H37Rv, at least 0.96 unmasked whole-genome, precision at least 0.97 | 0.93–0.95 |
 | Mixed Logan and reads samples in one cohort | refused | allowed |
 
 The 32-bp cohort is not expected to pass the slope bar. Its role is to show where the documented

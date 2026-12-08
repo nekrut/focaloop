@@ -31,6 +31,14 @@ from .db_resolver import (
     resolve_shotgun_sketch_db,
 )
 from .io_ingest import SampleReadInput, open_text_any, sanitize_identifier
+from .logan_meta import (
+    effective_kmer_per_base,
+    is_logan_unitigs_stream,
+    parse_lu_qname,
+    pileup_strains_logan_unitigs,
+    scan_baits_logan_unitigs,
+    write_multiplicity_weighted_unitigs_for_sylph,
+)
 from .native import MetaHostStatsC, compile_meta_depth_stream_bin, load_meta_core
 
 
@@ -512,7 +520,17 @@ def _scan_baits_hybrid(
     is_marker_mode: bool = False,
     threads: int = 4,
 ) -> tuple[pd.DataFrame, float, bool]:
-    """Run minimap2 -c PAF alignment for long reads (>=400 bp) / contigs when available, or C99 gapped anchor chaining."""
+    """Run abundance-weighted Logan unitig alignment, minimap2 -c PAF for long reads/contigs, or C99 gapped anchor chaining."""
+    if r2 is None and is_logan_unitigs_stream(r1):
+        lu_df = scan_baits_logan_unitigs(
+            ref_fasta,
+            r1,
+            tsv_path.parent,
+            threads=threads,
+            is_marker_mode=is_marker_mode,
+        )
+        return lu_df, 40.0, True
+
     med_len, mean_q, is_fa = _probe_fastx_chemistry(r1)
     if med_len >= 400.0 or is_fa:
         preset = "asm20" if is_fa else ("map-hifi" if mean_q >= 20.0 else "map-ont")
@@ -597,6 +615,8 @@ def profile_shotgun_taxonomy(
         eff_min_k2_reads = max(1, int(kraken2_min_reads))
         for idx, s in enumerate(samples):
             rep_p = work_dir / f"k2_{idx}.report"
+            is_lu_s = (s.r2 is None) and is_logan_unitigs_stream(s.r1)
+            out_k2_p = (work_dir / f"k2_{idx}.out") if is_lu_s else None
             cmd = [
                 kraken2_bin,
                 "--db",
@@ -608,7 +628,7 @@ def profile_shotgun_taxonomy(
                 "--report",
                 str(rep_p),
                 "--output",
-                "-",
+                str(out_k2_p) if out_k2_p is not None else "-",
             ]
             if s.r2:
                 cmd.extend(["--paired", str(s.r1), str(s.r2)])
@@ -616,6 +636,8 @@ def profile_shotgun_taxonomy(
                 cmd.append(str(s.r1))
             res_k2 = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
             if res_k2.returncode != 0:
+                if out_k2_p is not None:
+                    out_k2_p.unlink(missing_ok=True)
                 stderr_snip = (res_k2.stderr or "").replace("\x3b", ",").replace("\r", " ").replace("\n", " ").strip()[:240]
                 if explicit_requested:
                     raise RuntimeError(
@@ -632,14 +654,62 @@ def profile_shotgun_taxonomy(
                 break
             if rep_p.is_file():
                 sample_sp: list[tuple[str, float, int]] = []
-                for ln in rep_p.read_text(encoding="utf-8", errors="replace").splitlines():
-                    cols = ln.split("\t")
-                    if len(cols) >= 6 and cols[3].strip() == "S":
-                        pct = float(cols[0].strip())
-                        rcnt = int(cols[1].strip())
-                        sp_name = "s__" + "_".join(cols[5].strip().split())
+                if is_lu_s and out_k2_p is not None and out_k2_p.is_file():
+                    # Map every Kraken2 report node (including subspecies S1/S2 children) to its enclosing species S
+                    taxid_to_sp: dict[str, str] = {}
+                    cur_sp_name = ""
+                    cur_sp_indent = -1
+                    for ln in rep_p.read_text(encoding="utf-8", errors="replace").splitlines():
+                        cols = ln.split("\t")
+                        if len(cols) < 6:
+                            continue
+                        rank_c = cols[3].strip()
+                        tid_c = cols[4].strip()
+                        raw_nm = cols[5]
+                        indent = len(raw_nm) - len(raw_nm.lstrip(" "))
+                        if rank_c == "S":
+                            cur_sp_name = "s__" + "_".join(raw_nm.strip().split())
+                            cur_sp_indent = indent
+                            taxid_to_sp[tid_c] = cur_sp_name
+                        elif cur_sp_name and indent > cur_sp_indent and rank_c.startswith("S"):
+                            taxid_to_sp[tid_c] = cur_sp_name
+                        elif indent <= cur_sp_indent:
+                            cur_sp_name = ""
+                            cur_sp_indent = -1
+                    sp_eq_reads: dict[str, float] = {}
+                    tot_eq_all = 0.0
+                    with open(out_k2_p, "r", encoding="utf-8", errors="replace") as kfh:
+                        for kln in kfh:
+                            kcols = kln.rstrip("\r\n").split("\t")
+                            if len(kcols) < 4:
+                                continue
+                            status_c, qn_c, tid_c, len_c = kcols[0], kcols[1], kcols[2], kcols[3]
+                            try:
+                                ulen = max(31, int(len_c.split("|")[0]))
+                            except ValueError:
+                                ulen = 31
+                            plu = parse_lu_qname(qn_c)
+                            ka_v, rlen_v = plu if plu is not None else (2.0, 125.0)
+                            eq_r = max(1.0, (ka_v / effective_kmer_per_base(rlen_v)) * float(ulen) / rlen_v)
+                            tot_eq_all += eq_r
+                            if status_c == "C" and tid_c in taxid_to_sp:
+                                sp_n = taxid_to_sp[tid_c]
+                                sp_eq_reads[sp_n] = sp_eq_reads.get(sp_n, 0.0) + eq_r
+                    out_k2_p.unlink(missing_ok=True)
+                    for sp_name, eq_f in sorted(sp_eq_reads.items(), key=lambda kv: -kv[1]):
+                        rcnt = max(1, int(round(eq_f)))
+                        pct = (100.0 * eq_f / max(1.0, tot_eq_all))
                         if rcnt >= eff_min_k2_reads and (rcnt >= 3 or pct >= 0.01):
                             sample_sp.append((sp_name, pct, rcnt))
+                else:
+                    for ln in rep_p.read_text(encoding="utf-8", errors="replace").splitlines():
+                        cols = ln.split("\t")
+                        if len(cols) >= 6 and cols[3].strip() == "S":
+                            pct = float(cols[0].strip())
+                            rcnt = int(cols[1].strip())
+                            sp_name = "s__" + "_".join(cols[5].strip().split())
+                            if rcnt >= eff_min_k2_reads and (rcnt >= 3 or pct >= 0.01):
+                                sample_sp.append((sp_name, pct, rcnt))
                 tot_sp_reads = sum(rc for _, _, rc in sample_sp)
                 for sp_name, raw_pct, rcnt in sample_sp:
                     rel_pct = (100.0 * rcnt / float(tot_sp_reads)) if tot_sp_reads > 0 else raw_pct
@@ -677,14 +747,27 @@ def profile_shotgun_taxonomy(
         out_tsv = work_dir / "sylph_profile.tsv"
         cmd = [sylph_bin, "profile", str(resolved.path), "-t", str(max(1, threads)), "-o", str(out_tsv)]
         path_to_sid: dict[str, str] = {}
-        for s in samples:
-            path_to_sid[str(s.r1)] = s.sample_id
-            path_to_sid[s.r1.name] = s.sample_id
-            if s.r2:
-                cmd.extend(["-1", str(s.r1), "-2", str(s.r2)])
+        tmp_lu_sylph: list[Path] = []
+        for idx_sy, s in enumerate(samples):
+            if s.r2 is None and is_logan_unitigs_stream(s.r1):
+                mult_fa = work_dir / f"sylph_lu_mult_{idx_sy}_{sanitize_identifier(s.sample_id)}.fa"
+                write_multiplicity_weighted_unitigs_for_sylph(s.r1, mult_fa)
+                tmp_lu_sylph.append(mult_fa)
+                path_to_sid[str(mult_fa)] = s.sample_id
+                path_to_sid[mult_fa.name] = s.sample_id
+                cmd.extend(["-r", str(mult_fa)])
             else:
-                cmd.extend(["-r", str(s.r1)])
-        res_sy = subprocess.run(cmd, capture_output=True, text=True)
+                path_to_sid[str(s.r1)] = s.sample_id
+                path_to_sid[s.r1.name] = s.sample_id
+                if s.r2:
+                    cmd.extend(["-1", str(s.r1), "-2", str(s.r2)])
+                else:
+                    cmd.extend(["-r", str(s.r1)])
+        try:
+            res_sy = subprocess.run(cmd, capture_output=True, text=True)
+        finally:
+            for tf in tmp_lu_sylph:
+                tf.unlink(missing_ok=True)
         if res_sy.returncode != 0:
             if explicit_requested:
                 raise RuntimeError(f"Sylph profiling failed (rc={res_sy.returncode}): {res_sy.stderr.strip()}")
@@ -953,22 +1036,27 @@ def profile_shotgun_pathways(
     for idx, s in enumerate(samples):
         if not s.r1.is_file() or s.r1.stat().st_size == 0:
             continue
-        tsv_p = work_dir / f"func_{idx}_{sanitize_identifier(s.sample_id)}.tsv"
-        rc = lib.meta_scan_amr_baits(
-            str(func_ref.path).encode("utf-8"),
-            str(s.r1).encode("utf-8"),
-            str(s.r2).encode("utf-8") if s.r2 else None,
-            21,
-            3,
-            str(tsv_p).encode("utf-8"),
-        )
-        if rc != 0:
+        if s.r2 is None and is_logan_unitigs_stream(s.r1):
+            df = scan_baits_logan_unitigs(func_ref.path, s.r1, work_dir, is_marker_mode=False)
+        else:
+            tsv_p = work_dir / f"func_{idx}_{sanitize_identifier(s.sample_id)}.tsv"
+            rc = lib.meta_scan_amr_baits(
+                str(func_ref.path).encode("utf-8"),
+                str(s.r1).encode("utf-8"),
+                str(s.r2).encode("utf-8") if s.r2 else None,
+                21,
+                3,
+                str(tsv_p).encode("utf-8"),
+            )
+            if rc != 0:
+                tsv_p.unlink(missing_ok=True)
+                raise RuntimeError(f"Marker-gene category bait scan failed on sample {s.sample_id!r} (rc={rc})")
+            if not tsv_p.is_file():
+                continue
+            df = pd.read_csv(tsv_p, sep="\t")
             tsv_p.unlink(missing_ok=True)
-            raise RuntimeError(f"Marker-gene category bait scan failed on sample {s.sample_id!r} (rc={rc})")
-        if not tsv_p.is_file():
+        if df.empty:
             continue
-        df = pd.read_csv(tsv_p, sep="\t")
-        tsv_p.unlink(missing_ok=True)
         for row in df.itertuples(index=False):
             if int(row.hit_reads) < 1 or float(row.covered_bases) < 60:
                 continue
@@ -1408,44 +1496,54 @@ def detect_shared_strains(
     for idx, s in enumerate(samples):
         if not s.r1.is_file() or s.r1.stat().st_size == 0:
             continue
-        pile_tsv = work_dir / f"pile_{idx}_{sanitize_identifier(s.sample_id)}.tsv"
-        aln_err_log = work_dir / f"mm2_strain_{idx}.log"
-
-        aln_cmd = [mm2, "-a", "-x", "sr", "-t", str(max(1, threads)), "--secondary=no", str(plain_m), str(s.r1)]
-        if s.r2 and s.r2.is_file():
-            aln_cmd.append(str(s.r2))
-        pile_cmd = [
-            str(stream_bin),
-            "--strain-pileup",
-            str(plain_m),
-            str(pile_tsv),
-            "-",
-            f"{float(min_ident):.4f}",
-            str(int(min_alen)),
-            str(int(min_bq)),
-            str(max(0, int(min_mapq))),
-        ]
-
-        with open(aln_err_log, "w", encoding="utf-8") as ferr:
-            p_aln = subprocess.Popen(aln_cmd, stdout=subprocess.PIPE, stderr=ferr)
-            p_pile = subprocess.Popen(pile_cmd, stdin=p_aln.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            assert p_aln.stdout is not None
-            p_aln.stdout.close()
-            _, pile_err = p_pile.communicate()
-            rc_aln = p_aln.wait()
-
-        aln_err_log.unlink(missing_ok=True)
-        if rc_aln != 0 or p_pile.returncode != 0:
-            pile_tsv.unlink(missing_ok=True)
-            raise RuntimeError(
-                f"Strain pileup pipeline failed on {s.sample_id} (mm2={rc_aln}, pile={p_pile.returncode}): "
-                f"{pile_err.decode('utf-8', errors='replace')}"
+        if s.r2 is None and is_logan_unitigs_stream(s.r1):
+            pdf = pileup_strains_logan_unitigs(
+                plain_m,
+                s.r1,
+                work_dir,
+                min_ident=min_ident,
+                min_alen=min(31, int(min_alen)),
+                threads=threads,
             )
+        else:
+            pile_tsv = work_dir / f"pile_{idx}_{sanitize_identifier(s.sample_id)}.tsv"
+            aln_err_log = work_dir / f"mm2_strain_{idx}.log"
 
-        if not pile_tsv.is_file():
-            continue
-        pdf = pd.read_csv(pile_tsv, sep="\t")
-        pile_tsv.unlink(missing_ok=True)
+            aln_cmd = [mm2, "-a", "-x", "sr", "-t", str(max(1, threads)), "--secondary=no", str(plain_m), str(s.r1)]
+            if s.r2 and s.r2.is_file():
+                aln_cmd.append(str(s.r2))
+            pile_cmd = [
+                str(stream_bin),
+                "--strain-pileup",
+                str(plain_m),
+                str(pile_tsv),
+                "-",
+                f"{float(min_ident):.4f}",
+                str(int(min_alen)),
+                str(int(min_bq)),
+                str(max(0, int(min_mapq))),
+            ]
+
+            with open(aln_err_log, "w", encoding="utf-8") as ferr:
+                p_aln = subprocess.Popen(aln_cmd, stdout=subprocess.PIPE, stderr=ferr)
+                p_pile = subprocess.Popen(pile_cmd, stdin=p_aln.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                assert p_aln.stdout is not None
+                p_aln.stdout.close()
+                _, pile_err = p_pile.communicate()
+                rc_aln = p_aln.wait()
+
+            aln_err_log.unlink(missing_ok=True)
+            if rc_aln != 0 or p_pile.returncode != 0:
+                pile_tsv.unlink(missing_ok=True)
+                raise RuntimeError(
+                    f"Strain pileup pipeline failed on {s.sample_id} (mm2={rc_aln}, pile={p_pile.returncode}): "
+                    f"{pile_err.decode('utf-8', errors='replace')}"
+                )
+
+            if not pile_tsv.is_file():
+                continue
+            pdf = pd.read_csv(pile_tsv, sep="\t")
+            pile_tsv.unlink(missing_ok=True)
         if pdf.empty:
             continue
 

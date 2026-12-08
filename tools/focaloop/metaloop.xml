@@ -315,6 +315,7 @@ focaloop metaloop
     #if $advanced_options.emit_mag_bins and str($mode) in ('auto', 'mag')
         --out-mags-dir 'mag_bins_out'
     #end if
+    --logan-mode '$advanced_options.logan_mode'
     --max-byte-fraction $advanced_options.max_byte_fraction
     $advanced_options.adaptive_stop
 
@@ -722,6 +723,11 @@ ${a}
             <param argument="--max-mag-contamination" type="float" min="0.0" max="100.0" value="10.0" label="Maximum MAG contamination (%)" help="Maximum single-copy ortholog HMM redundancy allowed for a retained genome bin."/>
             <param argument="--ani-threshold" type="float" min="0.85" max="1.0" value="0.95" label="Species dereplication ANI threshold" help="Average nucleotide identity cutoff for clustering bins into non-redundant species representatives (0.95 = 95% species boundary)."/>
 
+            <param argument="--logan-mode" type="select" label="Logan unitig streaming (public SRA/ENA shotgun runs)" help="Uses compact pre-assembled Logan k=31 unitigs with abundance weighting when available across all public SRA/ENA shotgun runs.">
+                <option value="auto" selected="true">Automatic (use Logan unitigs when available for all runs, else stream raw reads)</option>
+                <option value="logan_only">Logan unitigs only</option>
+                <option value="off">Off (stream raw reads only)</option>
+            </param>
             <param argument="--max-byte-fraction" type="float" min="0.05" max="1.0" value="1.0" label="Maximum fraction of each sequencing stream to read" help="Upper cap on the fraction of each FASTQ stream processed across adaptive waves (1.0 allows up to 100% of local files while stopping early on convergence)."/>
             <param argument="--adaptive-stop" type="boolean" truevalue="--adaptive-stop" falsevalue="--no-adaptive-stop" checked="true" label="Enable adaptive Good-Turing wave stopping" help="Halt read waves early once Good-Turing unseen singleton fraction and community composition stabilize."/>
         </section>
