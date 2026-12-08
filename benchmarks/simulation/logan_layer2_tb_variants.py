@@ -103,7 +103,10 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=HERE / "results" / "logan_layer2_tb_variants.json")
     ap.add_argument("--fixed-af", type=float, default=0.75, help="allele fraction treated as a fixed (consensus) variant")
     ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--cluster-bp", type=int, default=31, help="a call with another call this close (any route) counts as clustered")
+    ap.add_argument("--reuse", action="store_true", help="rescore existing call sets without rerunning the three routes")
     args = ap.parse_args()
+    prior = json.loads(args.out.read_text())["isolates"] if args.reuse and args.out.is_file() else {}
 
     out = {"reference": args.ref_fasta.name, "fixed_af": args.fixed_af, "isolates": {}}
     for acc in args.accessions:
@@ -114,7 +117,7 @@ def main() -> None:
         ufa = w / f"{acc}.unitigs.fa"
         if not ufa.is_file():
             sh(f"zstd -dc {uz} > {ufa}")
-        runs = {
+        runs = prior[acc]["runs"] if acc in prior else {
             "logan": call("logan", acc, [ufa], args.ref_fasta, w / "logan", args.threads, None),
             "raw": call("raw", acc, [r1, r2], args.ref_fasta, w / "raw", args.threads, None),
             "baseline": baseline(acc, r1, r2, args.ref_fasta, w / "baseline", args.threads),
@@ -127,8 +130,21 @@ def main() -> None:
                 "baseline": load_calls(w / "baseline" / "calls.vcf", args.ref_fasta, False),
             }
             for label, keep in (("all_calls", lambda af: True), ("fixed", lambda af: af is None or af >= args.fixed_af)):
-                for kind, pred in (("snv", is_snv), ("indel", lambda k: not is_snv(k))):
-                    sets = {n: {k for k, af in c.items() if pred(k) and keep(af)} for n, c in calls.items()}
+                kept = {n: {k for k, af in c.items() if keep(af)} for n, c in calls.items()}
+                # a site is "clustered" when any route places another call within one k-mer of it
+                pos = sorted({(k[0], int(k[1])) for s_ in kept.values() for k in s_})
+                clustered = set()
+                for a, b in zip(pos, pos[1:]):
+                    if a[0] == b[0] and b[1] - a[1] < args.cluster_bp:
+                        clustered.update((a, b))
+
+                def iso(k: tuple) -> bool:
+                    return (k[0], int(k[1])) not in clustered
+
+                for kind, pred in (("snv", is_snv), ("indel", lambda k: not is_snv(k)),
+                                   ("snv_isolated", lambda k: is_snv(k) and iso(k)),
+                                   ("snv_clustered", lambda k: is_snv(k) and not iso(k))):
+                    sets = {n: {k for k in s_ if pred(k)} for n, s_ in kept.items()}
                     rec[f"{label}_{kind}"] = three_way(sets)
         out["isolates"][acc] = rec
         args.out.parent.mkdir(parents=True, exist_ok=True)
