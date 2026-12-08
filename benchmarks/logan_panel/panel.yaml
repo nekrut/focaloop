@@ -1,0 +1,297 @@
+# Logan-versus-reads panel: job manifest for the agent running on Jetstream2.
+# Read PLAN.md first. Check any cohort with:  python3 panel_tools.py verify --only <id>
+#
+# status values
+#   verified            ENA metadata and Logan availability were checked on 2026-12-08
+#   needs_conditions    runs are verified; the sample-to-condition table must be curated from the cited source
+#   needs_selection     the study is verified; the agent must pick runs by the stated rule
+#   prototype           Focaloop has no Logan route for this engine; see PLAN.md, "Metagenomics"
+#
+# Numbers under `checked` come from ENA on 2026-12-08. Read length is bases per mate.
+
+defaults:
+  vm_flavor: m3.xl            # 32 cores, 125 GB; use m3.2xl for cohorts marked deep
+  threads: 32
+  focaloop_image: pinned container for the commit under test (record the digest in every result file)
+  logan_url: https://s3.amazonaws.com/logan-pub/u/{run}/{run}.unitigs.fa.zst
+  keep: result JSON only, committed under benchmarks/logan_panel/results/<cohort id>.json
+  discard: FASTQ, BAM and state directories once the result JSON is written
+
+arms:
+  expression:
+    logan:        focaloop expressionloop --manifest M --ncbi-accession REF --contrast C --logan-mode logan_only
+    reads_full:   focaloop expressionloop --manifest M --ncbi-accession REF --contrast C --logan-mode off --no-adaptive-stop --no-zoom --max-byte-fraction 1.0
+    independent:  salmon quant (selective alignment, decoy-aware index) per run, tximport to gene level, DESeq2 with the same design
+    score:        benchmarks/simulation/logan_layer2_3_yeast.py generalised to any cohort (todo T1 in PLAN.md)
+  variants_haploid:
+    logan:        focaloop variationloop --ploidy haploid --analysis-mode logan_unitigs --reads <unitigs.fa> --read-ids <run>
+    reads_full:   focaloop variationloop --ploidy haploid --analysis-mode wgs_stream --logan-mode off --no-adaptive-stop --max-byte-fraction 1.0
+    independent:  bwa-mem2 mem, bcftools mpileup -a AD,DP -q 20 -Q 20, bcftools call -mv --ploidy 1, keep QUAL>=30 and DP>=8
+    score:        benchmarks/simulation/logan_layer2_tb_variants.py and logan_tb_miss_diagnosis.py
+  variants_diploid:
+    logan:        to be confirmed. `--analysis-mode logan_unitigs` was only exercised with `--ploidy haploid`; record whether diploid is supported
+    reads_full:   focaloop variationloop --ploidy diploid --analysis-mode diploid_wgs --logan-mode off --no-adaptive-stop --max-byte-fraction 1.0
+    independent:  bwa-mem2 + DeepVariant or GATK HaplotypeCaller
+    score:        hap.py or rtg vcfeval against the GIAB v4.2.1 truth set and confident regions
+  metagenomics:
+    logan:        prototype. Profile the unitigs with a k-mer profiler, weighting each unitig by ka x (length - 30)
+    reads_full:   focaloop metaloop --mode shotgun on the reads
+    independent:  MetaPhlAn 4 and sylph on the reads
+    score:        todo T3 in PLAN.md
+
+cohorts:
+
+  # ---------------- expression ----------------
+  - id: E01_yeast_snf2
+    engine: expression
+    status: verified
+    why: 51 bp single-end, shallow. Already run outside the pinned container; rerun as the regression anchor.
+    source: {accessions: [PRJEB5348]}
+    conditions: 16 wild type and 6 snf2 replicates, two lanes each; lane-to-replicate table is on figshare (Gierlinski et al. 2015)
+    reference: GCF_000146045.2
+    contrast: condition:snf2:wt
+    null_test: all 48 wild-type replicates, random 8 vs 8 and 20 vs 20 splits
+    checked: {runs: 672, read_len: 51, layout: SINGLE, reads_per_run_M: 1.5, fastq_GB: 54.7, logan: yes}
+
+  - id: E02_ecoli_cip_32bp
+    engine: expression
+    status: verified
+    why: shortest reads in the panel (32 bp, two k-mers per read). Expected worst case for Logan.
+    source: {repo_manifest: benchmarks/manifests/expression_phase2/manifests/phase2b_Ec_Cip_raw.tsv}
+    contrast: condition:S_plus_030m:S_minus_030m
+    note: confirm the read length from ENA; the 32 bp figure comes from the cohort name in cohorts_spec.json
+
+  - id: E03_ecoli_mero
+    engine: expression
+    status: verified
+    source: {repo_manifest: benchmarks/manifests/expression_phase1/manifests/phase1b_Ec_Mero.tsv}
+    contrast: condition:S_plus_060m:S_minus_060m
+
+  - id: E04_kpneumoniae_cip
+    engine: expression
+    status: verified
+    source: {repo_manifest: benchmarks/manifests/expression_phase1/manifests/phase1b_Kp_Cip.tsv}
+    contrast: condition:S_plus_030m:S_minus_030m
+
+  - id: E05_paeruginosa_cip
+    engine: expression
+    status: verified
+    why: high-GC genome
+    source: {repo_manifest: benchmarks/manifests/expression_phase1/manifests/phase1b_Pa_Cip.tsv}
+    contrast: condition:S_plus_060m:S_minus_060m
+
+  - id: E06_pa14_antibiotics
+    engine: expression
+    status: verified
+    why: paired-end bacterial cohort, about 9M pairs per run
+    source: {repo_manifest: benchmarks/manifests/expression_phase1/manifests/phase1a_pa14_moc1430_90m.tsv}
+    contrast: condition:cip:water
+
+  - id: E07_saureus_levo
+    engine: expression
+    status: verified
+    why: low-GC Gram-positive
+    source: {repo_manifest: benchmarks/manifests/expression_phase2/manifests/phase2b_Sa_Levo.tsv}
+    contrast: condition:S_plus_060m:S_minus_060m
+
+  - id: E08_human_airway
+    engine: expression
+    status: needs_conditions
+    why: human, 63 bp paired, 30M pairs. The standard teaching dataset, so independent results are well known.
+    source: {accessions: [PRJNA229998]}
+    conditions: GEO GSE52778. Use the 8 runs that are untreated or dexamethasone-only; design ~cell_line+condition
+    reference: GCF_000001405.40
+    contrast: condition:dex:untreated
+    checked: {runs: 16, read_len: 63, layout: PAIRED, reads_per_run_M: 30.2, fastq_GB: 50.4, logan: yes}
+
+  - id: E09_mouse_bottomly
+    engine: expression
+    status: needs_conditions
+    why: mouse, 76 bp single-end, 20M reads, 10 vs 11 replicates. Gives a real contrast and a within-strain null.
+    source: {accessions: [SRP004777]}
+    conditions: GEO GSE26024. Strain C57BL/6J versus DBA/2J; record the flow-cell batch as a covariate
+    reference: GCF_000001635.27
+    contrast: condition:D2:B6
+    null_test: random 5 vs 5 splits within each strain
+    checked: {runs: 21, read_len: 76, layout: SINGLE, reads_per_run_M: 20.0, fastq_GB: 28.6, logan: yes}
+
+  - id: E10_human_seqc
+    engine: expression
+    status: needs_selection
+    why: truth-anchored. Sample A versus B with ERCC spike-ins and TaqMan qPCR on about 1,000 genes; 100 bp paired.
+    source: {accessions: [PRJNA208369], where: {instrument_platform: ILLUMINA, scientific_name: Homo sapiens, library_layout: PAIRED}}
+    select: GEO GSE47774. One sequencing site, samples A and B, 4 library replicates each, all lanes of one flow cell
+    reference: GCF_000001405.40 plus ERCC92
+    contrast: condition:A:B
+    truth: ERCC mix 1 versus mix 2 ratios; SEQC TaqMan fold changes
+    checked: {runs: 1720, read_len: 100, layout: PAIRED, reads_per_run_M: 6.7, logan: yes}
+
+  - id: E11_human_sarscov2_infection
+    engine: expression
+    status: needs_conditions
+    why: longest reads among the human cohorts (about 138-150 bp single-end); several small contrasts
+    source: {accessions: [PRJNA615032], where: {scientific_name: Homo sapiens}}
+    conditions: GEO GSE147507. Use one cell-line series with at least 3 vs 3 (for example A549-ACE2 infected versus mock)
+    reference: GCF_000001405.40
+    checked: {runs: 231, read_len: 138, layout: SINGLE, reads_per_run_M: 3.8, logan: yes}
+
+  - id: E12_human_deep_75pe
+    engine: expression
+    status: needs_conditions
+    deep: true
+    why: deepest cohort (42M pairs per run, 75 bp). Tests whether compression vanishes at depth and whether the stop rule saves anything.
+    source: {accessions: [PRJNA429769]}
+    conditions: unknown to the planner; curate from the BioProject. Pick a two-group subset of at most 24 runs
+    reference: GCF_000001405.40
+    checked: {runs: 226, read_len: 75, layout: PAIRED, reads_per_run_M: 42.1, fastq_GB: 1180.8, logan: yes}
+
+  - id: E13_fly_pasilla
+    engine: expression
+    status: needs_selection
+    why: fly; mixed single and paired libraries of 37-45 bp in one contrast
+    source: {accessions: [SRP001537]}
+    select: GEO GSE18508. The 7 pasilla samples (4 untreated, 3 knock-down)
+    reference: GCF_000001215.4
+    contrast: condition:treated:untreated
+    checked: {runs: 207, read_len: "37-80", logan: yes}
+
+  - id: E14_zebrafinch_100pe
+    engine: expression
+    status: needs_conditions
+    deep: true
+    why: non-model vertebrate, 100 bp paired, 35M pairs
+    source: {accessions: [PRJNA790926]}
+    conditions: curate from the BioProject
+    checked: {runs: 22, read_len: 100, layout: PAIRED, reads_per_run_M: 35.3, fastq_GB: 121.3, logan: yes}
+
+  # ---------------- variants ----------------
+  - id: V01_tb_isolates
+    engine: variants_haploid
+    status: verified
+    why: three isolates already run; extend to 20 for a stable estimate of the short-unitig mapping loss
+    source: {accessions: [PRJDB7006]}
+    select: 20 runs spread across the depth range; include DRR130072, DRR130087 and DRR130099
+    reference: GCF_000195955.2
+    checked: {runs: 191, read_len: "100-297", layout: PAIRED, reads_per_run_M: 1.1, logan: yes}
+
+  - id: V02_zymo_isolates
+    engine: variants_haploid
+    status: verified
+    why: precision test with truth. Each isolate was sequenced from the strain whose reference Zymo publishes, so true variants are near zero.
+    source: {runs: [ERR2935848, ERR2935849, ERR2935850, ERR2935851, ERR2935852, ERR2935853, ERR2935854, ERR2935857], accessions: [PRJEB29504]}
+    reference: ZymoBIOMICS reference genomes for the D6300 strains
+    truth: any call is a false positive, apart from sites confirmed in both read-based routes
+    checked: {runs: 8, read_len: 101, layout: PAIRED, reads_per_run_M: "7-23", logan: yes}
+
+  - id: V03_zymo_inferred_truth
+    engine: variants_haploid
+    status: verified
+    why: recall test with truth. Call each Zymo isolate against a different reference strain of the same species; truth is the whole-genome alignment of the two assemblies.
+    source: {runs: [ERR2935852, ERR2935849, ERR2935853], accessions: [PRJEB29504]}
+    reference: E. coli K-12 MG1655, S. aureus NCTC 8325 and P. aeruginosa PAO1 respectively
+    truth: nucmer plus show-snps of the Zymo assembly against the chosen reference
+
+  - id: V04_human_giab
+    engine: variants_diploid
+    status: needs_selection
+    deep: true
+    why: diploid truth set. Also the test of whether the Logan variant route supports diploid genomes at all.
+    source: {accessions: [PRJNA200694], where: {instrument_platform: ILLUMINA, library_strategy: WGS, library_layout: PAIRED}}
+    select: HG002 2x150 bp runs totalling about 30x; restrict scoring to chromosomes 20-22 to bound compute
+    reference: GRCh38 (GIAB analysis set)
+    truth: GIAB v4.2.1 for HG002
+    checked: {runs: 958, logan: "yes (SRR1766808 probed)"}
+
+  - id: V05_pfalciparum
+    engine: variants_haploid
+    status: needs_selection
+    why: AT-rich genome with long low-complexity tracts; the repo already holds a truth table
+    source: {repo_manifest: "the Pf8 monoclonal isolates behind pf8_truth_200.parquet (see benchmarks/README.md)"}
+    select: 20 isolates that are in Logan (deposited before December 2023)
+    reference: Pf3D7
+
+  - id: V06_sarscov2
+    engine: variants_haploid
+    status: needs_selection
+    why: amplicon data at very high depth with real minority variants
+    source: {note: "choose an Illumina ARTIC study deposited in 2021-2022 with at least 20 runs; verify Logan coverage"}
+    reference: NC_045512.2
+
+  - id: V07_minority_mixtures
+    engine: variants_haploid
+    status: verified
+    why: real unitigs cannot be mixed after the fact, so minority-variant truth stays synthetic
+    source: {script: benchmarks/simulation/logan_layer1_variation.py}
+    run: extend the existing grid to 2x100 and 2x250 bp and to 500x and 1000x depth
+
+  # ---------------- metagenomics (prototype) ----------------
+  - id: M01_zymo_even
+    engine: metagenomics
+    status: prototype
+    why: known composition, 8 bacteria at equal abundance plus 2 yeasts
+    source: {runs: [ERR2984773], accessions: [PRJEB29504]}
+    truth: ZymoBIOMICS D6300 composition
+    checked: {read_len: 151, layout: PAIRED, reads_M: 8.8, logan: yes}
+
+  - id: M02_zymo_log
+    engine: metagenomics
+    status: prototype
+    why: low-abundance detection. Abundances span about six orders of magnitude, so the rarest taxa sit below Logan's abundance cutoff.
+    source: {runs: [ERR2935805], accessions: [PRJEB29504]}
+    truth: ZymoBIOMICS D6310 composition
+    checked: {read_len: 101, layout: PAIRED, reads_M: 47.8, logan: yes}
+
+  - id: M03_hmp_mock_even
+    engine: metagenomics
+    status: prototype
+    source: {runs: [SRR172902]}
+    truth: HMP mock community, even mix
+    checked: {read_len: 75, layout: SINGLE, reads_M: 6.6, logan: yes}
+
+  - id: M04_hmp_mock_staggered
+    engine: metagenomics
+    status: prototype
+    why: second low-abundance test at a shorter read length
+    source: {runs: [SRR172903]}
+    truth: HMP mock community, staggered mix
+    checked: {read_len: 75, layout: SINGLE, reads_M: 7.9, logan: yes}
+
+  - id: M05_mbarc26
+    engine: metagenomics
+    status: prototype
+    deep: true
+    why: 26-member mock at very high depth (174M pairs)
+    source: {runs: [SRR3656745]}
+    truth: MBARC-26 composition
+    checked: {read_len: 149, layout: PAIRED, reads_M: 174.0, fastq_GB: 41.5, logan: yes}
+
+  - id: M06_gut_ibdmdb
+    engine: metagenomics
+    status: needs_selection
+    why: real gut samples; the repo holds metadata for 176 of them
+    source: {accessions: [PRJNA398089], where: {library_strategy: WGS}}
+    select: 20 samples from benchmarks/manifests/lloydprice_176_metadata.tsv, 10 per diagnosis group
+    checked: {runs: 2041, read_len: "about 100", layout: PAIRED, logan: yes}
+
+  - id: M07_human_metagenome
+    engine: metagenomics
+    status: needs_selection
+    source: {accessions: [PRJNA352475]}
+    select: 10 runs across the depth range
+    checked: {runs: 230, read_len: 93, layout: PAIRED, reads_per_run_M: 8.5, logan: yes}
+
+  - id: M08_tara_oceans
+    engine: metagenomics
+    status: needs_selection
+    deep: true
+    why: environmental samples with many taxa absent from reference databases
+    source: {accessions: [PRJEB1787], where: {instrument_platform: ILLUMINA}}
+    select: 5 runs near the median depth
+    checked: {runs: 246, read_len: 99, layout: PAIRED, reads_per_run_M: 74.5, logan: yes}
+
+  - id: M09_gene_and_strain
+    engine: metagenomics
+    status: prototype
+    why: gene- and strain-level questions on the cohorts above
+    source: {reuse: [M01_zymo_even, M02_zymo_log, M06_gut_ibdmdb]}
+    run: resistance-gene detection with benchmarks/manifests/expression_phase1/amr_panel.fa; strain SNVs of the Zymo members against their references
