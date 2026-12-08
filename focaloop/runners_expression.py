@@ -1755,6 +1755,12 @@ def run_expressionloop_galaxy(
                     contrast_hint_col = c_parts[0].strip()
 
         if eff_logan_mode == "logan_only":
+            from .panexpr.logan_expr import is_logan_unitig_fasta as _pre_is_unitig_fa
+
+            eff_allow_pre = bool(allow_local_manifest_paths) or (
+                not bool(disallow_local_manifest_paths)
+                and os.environ.get("FOCALOOP_ALLOW_LOCAL_MANIFEST_PATHS", "").strip() == "1"
+            )
             if reads or reads_r1 or reads_r2:
                 raise ValueError(
                     "Logan-only mode applies to public SRA/ENA run accessions, not local Galaxy History FASTQ files."
@@ -1767,6 +1773,8 @@ def run_expressionloop_galaxy(
                 pre_src = _pick_col(pre_row, ("run_or_url", "run_accession", "accession", "source", "fastq_1", "url")).strip()
                 if not pre_src or pre_src.startswith(("http://", "https://", "ftp://", "file:")) or not _INSDC_RUN_RE.match(pre_src):
                     if pre_src and Path(pre_src).exists():
+                        if eff_allow_pre and _pre_is_unitig_fa(pre_src):
+                            continue
                         raise ValueError(
                             "Logan-only mode applies to public SRA/ENA run accessions, not local Galaxy History FASTQ files."
                         )
@@ -2035,21 +2043,58 @@ def run_expressionloop_galaxy(
         catalog.save(cat_dir)
         write_json(cat_dir / "link_stats.json", catalog.link_stats)
 
-        # 0.4.1 Logan unitig streaming branch for genuine public INSDC SRA/ENA cohorts (L14)
-        if eff_logan_mode in ("auto", "logan_only") and not all_local:
-            from .logan import is_insdc_run, probe_logan_runs
-            from .panexpr.logan_expr import LoganZeroMappingError, run_logan_expression_cohort
+        # 0.4.1 / P0.4 uniform Logan unitig vs raw-read route selection (never mix routes in one cohort)
+        from .logan import is_insdc_run, probe_logan_runs
+        from .panexpr.logan_expr import (
+            LoganZeroMappingError,
+            is_logan_unitig_fasta,
+            run_logan_expression_cohort,
+        )
 
-            rna_runs = manifest.rna_runs
-            rna_run_ids = [r.run_id for r in rna_runs]
-            all_insdc = bool(rna_runs) and all(
-                (r.extra or {}).get("_source_kind") == "insdc" and is_insdc_run(r.run_id)
-                for r in rna_runs
+        rna_runs = manifest.rna_runs
+        local_unitigs_by_run: dict[str, Path] = {}
+        for r in rna_runs:
+            if len(r.files) == 1 and r.files[0].local_path and is_logan_unitig_fasta(r.files[0].local_path):
+                local_unitigs_by_run[r.run_id] = Path(r.files[0].local_path)
+
+        if local_unitigs_by_run and len(local_unitigs_by_run) < len(rna_runs):
+            non_u = [r.run_id for r in rna_runs if r.run_id not in local_unitigs_by_run]
+            raise ValueError(
+                "Mixed Logan unitig and raw-read samples in one cohort are refused "
+                f"(unitig runs: {sorted(local_unitigs_by_run)[:5]}, non-unitig runs: {non_u[:5]}). "
+                "Supply either a uniform unitig cohort or a uniform raw-read cohort."
             )
+        if local_unitigs_by_run and eff_logan_mode == "off":
+            raise ValueError(
+                "Local Logan unitig FASTA inputs cannot run with --logan-mode off "
+                "(raw-read aligner kernels expect FASTQ reads)."
+            )
+
+        use_logan_cohort = False
+        logan_local_map_arg: dict[str, Path] | None = None
+        if local_unitigs_by_run and len(local_unitigs_by_run) == len(rna_runs):
+            use_logan_cohort = True
+            logan_local_map_arg = local_unitigs_by_run
+            _log(
+                f"Detected uniform local Logan unitig FASTA cohort ({len(local_unitigs_by_run)} run(s)) - "
+                "using Logan unitig quantification across all samples."
+            )
+        elif eff_logan_mode in ("auto", "logan_only") and not all_local:
+            rna_run_ids = [r.run_id for r in rna_runs]
+            insdc_runs = [
+                r for r in rna_runs
+                if (r.extra or {}).get("_source_kind") == "insdc" and is_insdc_run(r.run_id)
+            ]
+            all_insdc = bool(rna_runs) and len(insdc_runs) == len(rna_runs)
             if not all_insdc:
                 if eff_logan_mode == "logan_only":
                     raise ValueError(
                         "Logan-only mode requires public SRA/ENA run accessions (SRR, ERR, or DRR) for every sample in the manifest."
+                    )
+                if insdc_runs:
+                    _log(
+                        f"Cohort mixes {len(insdc_runs)} INSDC accession(s) with {len(rna_runs) - len(insdc_runs)} "
+                        "local/URL FASTQ input(s) - falling back to uniform raw-read streaming across all samples."
                     )
             else:
                 probe = probe_logan_runs(rna_run_ids, kind="unitigs", max_workers=min(32, max(8, int(threads) * 2)))
@@ -2061,128 +2106,7 @@ def run_expressionloop_galaxy(
                         f"Logan probe: {n_avail}/{n_total} runs available on logan-pub/u/ "
                         f"({probe['total_logan_bytes'] / 1e6:.1f} MB total compressed unitigs)"
                     )
-                    pan_state_dir = state_root / "panexpr_state"
-                    logan_res: dict[str, Any] | None = None
-                    try:
-                        logan_res = run_logan_expression_cohort(
-                            catalog=catalog,
-                            manifest=manifest,
-                            sample_meta_df=sample_meta_df,
-                            contrast_list=contrast_list,
-                            design=design,
-                            gtf_path=p_gtf,
-                            work_dir=work_dir,
-                            pan_state_dir=pan_state_dir,
-                            threads=threads,
-                            min_ka=float(logan_min_ka),
-                            write_transcript_table=False,
-                            out_gene_abundances_tsv=(Path(out_transcripts) if out_transcripts else None),
-                            log=_log,
-                        )
-                    except LoganZeroMappingError as z_exc:
-                        if eff_logan_mode == "logan_only":
-                            raise
-                        _log(
-                            f"Logan unitig fallback triggered ({z_exc}) - "
-                            "switching cohort uniformly to raw-read streaming"
-                        )
-                        shutil.rmtree(pan_state_dir, ignore_errors=True)
-                        logan_res = None
-
-                    if logan_res is not None:
-                        logan_stop = f"LOGAN_UNITIGS_COMPLETE ({logan_res['wire_reduction_x']:.1f}x wire reduction)"
-                        bridge_map = _build_ortholog_bridge_map(catalog)
-                        de_df = _format_de_table(
-                            logan_res["de_raw"],
-                            bridge_map,
-                            stop_reason=logan_stop,
-                            converged=True,
-                        )
-                        Path(out_de).parent.mkdir(parents=True, exist_ok=True)
-                        de_df.to_csv(out_de, sep="\t", index=False, float_format="%.6g")
-
-                        cat_summary = {
-                            "primary_assembly": catalog.primary_assembly,
-                            "assemblies": [s.assembly_id for s in specs],
-                            "n_targets": len(catalog),
-                            "n_groups": len(catalog.groups),
-                            "link_stats": catalog.link_stats,
-                        }
-                        loop_summary = {
-                            "source_mode": "logan_unitigs",
-                            "logan_mode": eff_logan_mode,
-                            "strand_mode": "unstranded (Logan k=31 unitigs)",
-                            "tournament_reads": 0,
-                            "tournament_seconds": 0.0,
-                            "winner": logan_res["aligner"],
-                            "iterations": 1,
-                            "stop_reason": logan_stop,
-                            "binding_condition": "triggered:logan_full_unitigs",
-                            "effective_min_mapped_per_sample": 0,
-                            "converged": True,
-                            "floors_met": True,
-                            "total_archive_bytes": logan_res["total_archive_bytes"],
-                            "raw_archive_bytes_equiv": logan_res.get("raw_archive_bytes_equiv", logan_res["total_archive_bytes"]),
-                            "bytes_streamed_global": logan_res["logan_wire_bytes"],
-                            "bytes_streamed_zoom": 0,
-                            "bytes_streamed_total": logan_res["logan_wire_bytes"],
-                            "pct_archive_streamed": logan_res["pct_archive"],
-                            "pct_unitigs_streamed": logan_res.get("pct_unitigs_streamed", 100.0),
-                            "raw_wire_fraction_pct": logan_res.get("raw_wire_fraction_pct", 100.0),
-                            "wire_reduction_x": logan_res["wire_reduction_x"],
-                            "unitig_stream_label": logan_res.get("unitig_stream_label", "100% of Logan unitigs streamed"),
-                            "wall_seconds": round(time.time() - t_start, 2),
-                            "v_tech_target": v_tech_target,
-                            "delta_lfc_stop": delta_lfc_stop,
-                            "assembly_prior": {catalog.primary_assembly: 1.0},
-                            "telemetry": [],
-                            "zoom": {
-                                "n_antisense_genes": logan_res["n_antisense_genes"],
-                                "n_zoom_candidates": logan_res["n_zoom_candidates"],
-                            },
-                            "zoom_ran": False,
-                            "holdout_saved": False,
-                            "holdout_kind": "non_inferential",
-                            "kpf_fallback_runs": logan_res.get("kpf_fallback_runs", []),
-                            "logan_runs": logan_res["run_stats"],
-                        }
-                        contrast_pretty = f"{fac}: {lvl_a} vs {lvl_b}"
-                        render_panexpr_report(
-                            out_report,
-                            contrast_str=contrast_pretty,
-                            winner=logan_res["aligner"],
-                            scoreboard=[],
-                            per_sample_rows=logan_res["per_sample_rows"],
-                            catalog_summary=cat_summary,
-                            loop_summary=loop_summary,
-                            de_df=de_df,
-                        )
-                        _postprocess_panexpr_report_html(out_report, loop_summary)
-                        sample_meta_df.to_parquet(state_root / "sample_metadata.parquet", index=False)
-                        store = FocaloopStateStore(state_root)
-                        _init_empty_ledger(store, alpha_budget=0.05)
-                        state_meta = {
-                            "engine": "panexpr",
-                            "version": __version__,
-                            "blueprint_id": "panexpr",
-                            "primary_contrast": contrast_list,
-                            "design": design,
-                            "organism_mode": org_mode,
-                            "length_offsets": False,
-                            "holdout_saved": False,
-                            "holdout_kind": "non_inferential",
-                            "enable_bio_holdout": False,
-                            "tool_versions": {**tool_versions_info, "winner_kernel": str(logan_res["aligner"])},
-                            "annotation_source": annotation_source_info,
-                            "regime_decision": None,
-                            "catalog_summary": cat_summary,
-                            "loop_summary": loop_summary,
-                            "samples": sample_meta_df.to_dict(orient="records"),
-                        }
-                        write_json(state_root / STATE_META, state_meta)
-                        if state_archive:
-                            pack_state(state_root, state_archive)
-                        return state_meta
+                    use_logan_cohort = True
                 elif eff_logan_mode == "logan_only":
                     missing = ", ".join(probe["fallback_runs"])
                     stub_note = f" (empty <=100 B stubs: {', '.join(stub_runs)})" if stub_runs else ""
@@ -2198,8 +2122,140 @@ def run_expressionloop_galaxy(
                     )
         elif eff_logan_mode == "logan_only" and all_local:
             raise ValueError(
-                "Logan-only mode applies to public SRA/ENA run accessions, not local Galaxy History FASTQ files."
+                "Logan-only mode applies to public SRA/ENA run accessions or local Logan unitig FASTAs, "
+                "not local Galaxy History FASTQ files."
             )
+
+        if use_logan_cohort:
+            pan_state_dir = state_root / "panexpr_state"
+            logan_res: dict[str, Any] | None = None
+            try:
+                logan_res = run_logan_expression_cohort(
+                    catalog=catalog,
+                    manifest=manifest,
+                    sample_meta_df=sample_meta_df,
+                    contrast_list=contrast_list,
+                    design=design,
+                    gtf_path=p_gtf,
+                    work_dir=work_dir,
+                    pan_state_dir=pan_state_dir,
+                    threads=threads,
+                    min_ka=float(logan_min_ka),
+                    local_unitig_map=logan_local_map_arg,
+                    write_transcript_table=False,
+                    out_gene_abundances_tsv=(Path(out_transcripts) if out_transcripts else None),
+                    log=_log,
+                )
+            except LoganZeroMappingError as z_exc:
+                if eff_logan_mode == "logan_only" or logan_local_map_arg is not None:
+                    raise
+                _log(
+                    f"Logan unitig fallback triggered ({z_exc}) - "
+                    "switching cohort uniformly to raw-read streaming"
+                )
+                shutil.rmtree(pan_state_dir, ignore_errors=True)
+                logan_res = None
+
+            if logan_res is not None:
+                logan_stop = f"LOGAN_UNITIGS_COMPLETE ({logan_res['wire_reduction_x']:.1f}x wire reduction)"
+                bridge_map = _build_ortholog_bridge_map(catalog)
+                de_df = _format_de_table(
+                    logan_res["de_raw"],
+                    bridge_map,
+                    stop_reason=logan_stop,
+                    converged=True,
+                )
+                Path(out_de).parent.mkdir(parents=True, exist_ok=True)
+                de_df.to_csv(out_de, sep="\t", index=False, float_format="%.6g")
+
+                cat_summary = {
+                    "primary_assembly": catalog.primary_assembly,
+                    "assemblies": [s.assembly_id for s in specs],
+                    "n_targets": len(catalog),
+                    "n_groups": len(catalog.groups),
+                    "link_stats": catalog.link_stats,
+                }
+                loop_summary = {
+                    "source_mode": "logan_unitigs",
+                    "quantification_route": "logan_unitigs",
+                    "logan_mode": eff_logan_mode,
+                    "strand_mode": "unstranded (Logan k=31 unitigs)",
+                    "tournament_reads": 0,
+                    "tournament_seconds": 0.0,
+                    "winner": logan_res["aligner"],
+                    "iterations": 1,
+                    "stop_reason": logan_stop,
+                    "binding_condition": "triggered:logan_full_unitigs",
+                    "effective_min_mapped_per_sample": 0,
+                    "converged": True,
+                    "floors_met": True,
+                    "total_archive_bytes": logan_res["total_archive_bytes"],
+                    "raw_archive_bytes_equiv": logan_res.get("raw_archive_bytes_equiv", logan_res["total_archive_bytes"]),
+                    "bytes_streamed_global": logan_res["logan_wire_bytes"],
+                    "bytes_streamed_zoom": 0,
+                    "bytes_streamed_total": logan_res["logan_wire_bytes"],
+                    "pct_archive_streamed": logan_res["pct_archive"],
+                    "pct_unitigs_streamed": logan_res.get("pct_unitigs_streamed", 100.0),
+                    "raw_wire_fraction_pct": logan_res.get("raw_wire_fraction_pct", 100.0),
+                    "wire_reduction_x": logan_res["wire_reduction_x"],
+                    "unitig_stream_label": logan_res.get("unitig_stream_label", "100% of Logan unitigs streamed"),
+                    "wall_seconds": round(time.time() - t_start, 2),
+                    "v_tech_target": v_tech_target,
+                    "delta_lfc_stop": delta_lfc_stop,
+                    "assembly_prior": {catalog.primary_assembly: 1.0},
+                    "telemetry": [],
+                    "zoom": {
+                        "n_antisense_genes": logan_res["n_antisense_genes"],
+                        "n_zoom_candidates": logan_res["n_zoom_candidates"],
+                    },
+                    "zoom_ran": False,
+                    "holdout_saved": False,
+                    "holdout_kind": "non_inferential",
+                    "kpf_fallback_runs": logan_res.get("kpf_fallback_runs", []),
+                    "logan_runs": logan_res["run_stats"],
+                }
+                contrast_pretty = f"{fac}: {lvl_a} vs {lvl_b}"
+                render_panexpr_report(
+                    out_report,
+                    contrast_str=contrast_pretty,
+                    winner=logan_res["aligner"],
+                    scoreboard=[],
+                    per_sample_rows=logan_res["per_sample_rows"],
+                    catalog_summary=cat_summary,
+                    loop_summary=loop_summary,
+                    de_df=de_df,
+                )
+                _postprocess_panexpr_report_html(out_report, loop_summary)
+                sample_meta_df = sample_meta_df.copy()
+                sample_meta_df["quantification_route"] = "logan_unitigs"
+                if sample_meta_df["quantification_route"].nunique() > 1:
+                    raise RuntimeError("Internal route invariant violated: mixed quantification_route in Logan cohort")
+                sample_meta_df.to_parquet(state_root / "sample_metadata.parquet", index=False)
+                store = FocaloopStateStore(state_root)
+                _init_empty_ledger(store, alpha_budget=0.05)
+                state_meta = {
+                    "engine": "panexpr",
+                    "version": __version__,
+                    "blueprint_id": "panexpr",
+                    "quantification_route": "logan_unitigs",
+                    "primary_contrast": contrast_list,
+                    "design": design,
+                    "organism_mode": org_mode,
+                    "length_offsets": False,
+                    "holdout_saved": False,
+                    "holdout_kind": "non_inferential",
+                    "enable_bio_holdout": False,
+                    "tool_versions": {**tool_versions_info, "winner_kernel": str(logan_res["aligner"])},
+                    "annotation_source": annotation_source_info,
+                    "regime_decision": None,
+                    "catalog_summary": cat_summary,
+                    "loop_summary": loop_summary,
+                    "samples": sample_meta_df.to_dict(orient="records"),
+                }
+                write_json(state_root / STATE_META, state_meta)
+                if state_archive:
+                    pack_state(state_root, state_archive)
+                return state_meta
 
         stream_cache = work_dir / "stream_cache"
         stream_cache.mkdir(parents=True, exist_ok=True)
@@ -2652,6 +2708,7 @@ def run_expressionloop_galaxy(
                     "condition": r.condition,
                     "run_id": r.run_id,
                     "layout": r.layout,
+                    "quantification_route": "raw_reads",
                     "archive_mb": r.total_bytes / 1e6,
                     "streamed_mb": sb / 1e6,
                     "pct_streamed": 100.0 * sb / tb,
@@ -2697,6 +2754,7 @@ def run_expressionloop_galaxy(
         cohort_archive_bytes = int(manifest.total_archive_bytes)
         loop_summary = {
             "source_mode": eff_source_mode,
+            "quantification_route": "raw_reads",
             "strand_mode": strand_label,
             "tournament_reads": len(r1),
             "tournament_seconds": round(t_tour, 2),
@@ -2749,6 +2807,10 @@ def run_expressionloop_galaxy(
         )
         _postprocess_panexpr_report_html(out_report, loop_summary)
 
+        sample_meta_df = sample_meta_df.copy()
+        sample_meta_df["quantification_route"] = "raw_reads"
+        if sample_meta_df["quantification_route"].nunique() > 1:
+            raise RuntimeError("Internal route invariant violated: mixed quantification_route in raw-read cohort")
         sample_meta_df.to_parquet(state_root / "sample_metadata.parquet", index=False)
         store = FocaloopStateStore(state_root)
         _init_empty_ledger(store, alpha_budget=0.05)
@@ -2768,6 +2830,7 @@ def run_expressionloop_galaxy(
             "engine": "panexpr",
             "version": __version__,
             "blueprint_id": "panexpr",
+            "quantification_route": "raw_reads",
             "primary_contrast": contrast_list,
             "design": design,
             "organism_mode": org_mode,

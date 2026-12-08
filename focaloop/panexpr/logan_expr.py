@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import csv
+import gzip
 import json
 import math
 import os
@@ -33,6 +34,57 @@ _DECOY_SENTINEL = "__FOCALOOP_DECOY__"
 _COMPILE_LOCK = threading.Lock()
 _INDEX_LOCK = threading.Lock()
 _CURL_HTTP_RE = re.compile(r"__CURL_HTTP_STATUS__:(\d{3})")
+_LOGAN_HEADER_KA_RE = re.compile(r"^>\S+.*\b(?:ka:f:|km:f:|KC:i:)[0-9]", re.ASCII)
+
+
+def is_logan_unitig_fasta(path: str | Path) -> bool:
+    """Return True if *path* is a readable local FASTA(.gz/.zst) file whose first header carries Logan abundance tags."""
+    try:
+        p = Path(path)
+        if not p.is_file() or p.stat().st_size == 0:
+            return False
+        with open(p, "rb") as raw_fh:
+            magic = raw_fh.read(4)
+        chunk = b""
+        if magic[:2] == b"\x1f\x8b":
+            with gzip.open(p, "rb") as gz_fh:
+                chunk = gz_fh.read(2048)
+        elif magic == b"\x28\xb5\x2f\xfd":
+            try:
+                import zstandard as zstd
+
+                with open(p, "rb") as zfh:
+                    dctx = zstd.ZstdDecompressor()
+                    with dctx.stream_reader(zfh) as reader:
+                        chunk = reader.read(2048)
+            except Exception:
+                zbin = shutil.which("zstd")
+                if not zbin:
+                    return False
+                proc = subprocess.Popen([zbin, "-dc", str(p)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                try:
+                    assert proc.stdout is not None
+                    chunk = proc.stdout.read(2048)
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        proc.kill()
+        else:
+            with open(p, "rb") as fh:
+                chunk = fh.read(2048)
+        if not chunk:
+            return False
+        text = chunk.decode("ascii", errors="ignore")
+        for line in text.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            return bool(_LOGAN_HEADER_KA_RE.match(s))
+        return False
+    except OSError:
+        return False
 
 
 class LoganZeroMappingError(RuntimeError):
@@ -629,6 +681,31 @@ def run_logan_expression_cohort(
 ) -> dict[str, Any]:
     """Quantify an entire RNA-seq cohort from Logan unitigs and run PyDESeq2 + state export."""
     t0 = time.time()
+    rna_runs = manifest.rna_runs
+    if not rna_runs:
+        raise ValueError("Logan ExpressionLoop requires at least one RNA run in the cohort manifest")
+    if local_unitig_map:
+        missing_local = [r.run_id for r in rna_runs if r.run_id not in local_unitig_map]
+        if missing_local:
+            raise ValueError(
+                "Mixed Logan unitig and raw-read inputs in one cohort are refused "
+                f"(runs missing from local_unitig_map: {', '.join(missing_local[:5])})"
+            )
+        non_unitig_local = [
+            r.run_id for r in rna_runs if not is_logan_unitig_fasta(local_unitig_map[r.run_id])
+        ]
+        if non_unitig_local:
+            raise ValueError(
+                "Mixed or non-unitig local inputs in Logan ExpressionLoop are refused "
+                f"(non-unitig file(s) for run(s): {', '.join(non_unitig_local[:5])})"
+            )
+    else:
+        non_insdc = [r.run_id for r in rna_runs if not is_insdc_run(r.run_id)]
+        if non_insdc:
+            raise ValueError(
+                "Mixed Logan unitig and non-INSDC inputs in one cohort are refused "
+                f"(non-INSDC run(s): {', '.join(non_insdc[:5])})"
+            )
     prep_bin, ec_bin = ensure_expr_logan_bins()
     targets_bp = sum(int(t.length) for t in catalog.targets.values())
     budget = int(ram_budget_bytes if ram_budget_bytes is not None else available_ram_bytes())
@@ -1013,6 +1090,7 @@ def run_logan_expression_cohort(
                 "condition": r.condition,
                 "run_id": r.run_id,
                 "layout": em.get("layout", r.layout),
+                "quantification_route": "logan_unitigs",
                 "archive_mb": st["wire_bytes"] / 1e6,
                 "raw_archive_equiv_mb": raw_b / 1e6,
                 "streamed_mb": st["wire_bytes"] / 1e6,

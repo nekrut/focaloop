@@ -3358,15 +3358,77 @@ def run_variationloop_galaxy(
         logan_pileup_span = sum(max(0, e - s) for _, s, e in logan_pileup_regs)
         logan_aligner_selected = "bwa"
 
-        if analysis_mode == "logan_unitigs" or eff_logan_mode in ("auto", "logan_only"):
-            from .logan import is_insdc_run, probe_logan_runs
-            from .malariavar import logan_var as LV
+        def _job_allows_local(j_dict: dict[str, Any]) -> bool:
+            return bool(j_dict.get("from_direct_args")) or eff_allow_local_manifest
 
+        from .logan import is_insdc_run, probe_logan_runs
+        from .malariavar import logan_var as LV
+        from .panexpr.logan_expr import is_logan_unitig_fasta
+
+        local_unitig_by_idx: dict[int, Path] = {}
+        for idx_j, j in enumerate(jobs, 1):
+            cand_paths: list[Path] = []
+            if j["src"] in local_map:
+                cand_paths = list(local_map[j["src"]])
+            elif j["sample"] in local_map:
+                cand_paths = list(local_map[j["sample"]])
+            elif (
+                (allow_logan_local_unitigs or _job_allows_local(j))
+                and not j["src"].startswith(("http://", "https://"))
+                and not j.get("mate2")
+                and Path(j["src"]).is_file()
+            ):
+                cand_paths = [Path(j["src"]).resolve()]
+            if len(cand_paths) == 1 and is_logan_unitig_fasta(cand_paths[0]):
+                local_unitig_by_idx[idx_j] = cand_paths[0]
+
+        if local_unitig_by_idx and len(local_unitig_by_idx) < len(jobs):
+            u_sids = [jobs[i - 1]["sample"] for i in sorted(local_unitig_by_idx)]
+            r_sids = [jobs[i - 1]["sample"] for i in range(1, len(jobs) + 1) if i not in local_unitig_by_idx]
+            raise ValueError(
+                "Mixed Logan unitig and raw-read/alignment samples in one cohort are refused "
+                f"(unitig sample(s): {u_sids[:5]}, non-unitig sample(s): {r_sids[:5]}). "
+                "Supply either a uniform unitig cohort or a uniform read/alignment cohort."
+            )
+        if local_unitig_by_idx:
+            if eff_logan_mode == "off" and analysis_mode != "logan_unitigs":
+                raise ValueError(
+                    "Local Logan unitig FASTA inputs cannot run with --logan-mode off "
+                    "(raw-read callers expect FASTQ, BAM, or CRAM inputs)."
+                )
+            if analysis_mode not in ("auto", "logan_unitigs"):
+                raise ValueError(
+                    f"Local Logan unitig FASTA inputs are incompatible with analysis_mode={analysis_mode!r}"
+                )
+            if logan_pileup_span > 400_000_000:
+                raise ValueError(
+                    f"Logan unitig calling on reference span {logan_pileup_span / 1e6:.1f} Mb (> 400 Mb) requires "
+                    "--targets-bed restricting target intervals to <= 400 Mb"
+                )
+
+        if not local_unitig_by_idx and (analysis_mode == "logan_unitigs" or eff_logan_mode in ("auto", "logan_only")):
             cand_accs = [
                 j["src"].strip().upper()
                 for j in jobs
                 if is_insdc_run(j["src"]) and j["src"] not in local_map and j["sample"] not in local_map
             ]
+            if len(cand_accs) < len(jobs):
+                if analysis_mode == "logan_unitigs" or eff_logan_mode == "logan_only":
+                    non_logan_sids = [
+                        j["sample"]
+                        for j in jobs
+                        if not (is_insdc_run(j["src"]) and j["src"] not in local_map and j["sample"] not in local_map)
+                    ]
+                    raise ValueError(
+                        "Logan-only / logan_unitigs mode requires public SRA/ENA accessions or local Logan unitig FASTAs "
+                        f"for every sample in the cohort (non-Logan sample(s): {', '.join(non_logan_sids[:5])})."
+                    )
+                if cand_accs:
+                    _log(
+                        f"Cohort mixes {len(cand_accs)} INSDC accession(s) with {len(jobs) - len(cand_accs)} "
+                        "local/URL read or alignment sample(s) - falling back to uniform raw-read calling across all samples."
+                    )
+                    cand_accs = []
             if cand_accs and logan_pileup_span > 400_000_000 and analysis_mode == "auto" and eff_logan_mode == "auto":
                 _log(
                     f"Reference pileup span ({logan_pileup_span / 1e6:.1f} Mb) exceeds the 400 Mb Logan pileup limit "
@@ -3386,54 +3448,58 @@ def run_variationloop_galaxy(
                     f"Logan probe: {len(logan_avail)}/{len(lprobe['probes'])} accessions available on logan-pub/u/ "
                     f"({lprobe['total_logan_bytes'] / 1e6:.1f} MB compressed)"
                 )
-                if (analysis_mode == "logan_unitigs" or eff_logan_mode == "logan_only") and lprobe["fallback_runs"]:
-                    missing = ", ".join(lprobe["fallback_runs"])
-                    raise ValueError(
-                        f"Logan unitigs are not available for accession(s): {missing}. "
-                        "Switch Logan mode to Automatic to fall back to raw read streaming."
+                if lprobe["fallback_runs"]:
+                    if analysis_mode == "logan_unitigs" or eff_logan_mode == "logan_only":
+                        missing = ", ".join(lprobe["fallback_runs"])
+                        raise ValueError(
+                            f"Logan unitigs are not available for accession(s): {missing}. "
+                            "Switch Logan mode to Automatic to fall back to raw read streaming."
+                        )
+                    _log(
+                        f"Logan probe returned partial coverage ({len(logan_avail)}/{len(lprobe['probes'])} accessions) - "
+                        "falling back to uniform raw-read streaming across all samples so Logan and raw calls are never mixed."
                     )
-            if logan_avail or analysis_mode == "logan_unitigs":
-                prep_bin, _ = LV.ensure_var_logan_bins()
-                try:
-                    _aln_name, _aln_bin = LV._select_var_aligner(mapper, ref_bp=total_genome_bp)
-                except TypeError:
-                    _aln_name, _aln_bin = LV._select_var_aligner(mapper)
-                idx_logan_ref = LV.ensure_var_aligner_index(
-                    _aln_name, _aln_bin, eff_ref, work_dir, _log, allow_bwa_fallback=(mapper == "auto")
-                )
-                if (
-                    _aln_name == "bwa-mem2"
-                    and isinstance(idx_logan_ref, Path)
-                    and not Path(str(idx_logan_ref) + ".bwt.2bit.64").is_file()
-                    and Path(str(idx_logan_ref) + ".bwt").is_file()
-                ):
-                    logan_aligner_selected = "bwa"
-                else:
-                    logan_aligner_selected = _aln_name
-                logan_span = sum(max(0, e - s) for _, s, e in bed_regions) if bed_regions else total_genome_bp
-                want_k15 = (eff_dep_mode == "on") or (eff_dep_mode == "auto" and logan_span <= 50_000_000)
-                if want_k15:
-                    k15_bit_path = LV.build_k15_reference_bitset(
-                        eff_ref,
-                        work_dir / "logan_k15.bit",
-                        prep_bin=prep_bin,
-                        targets_bed=Path(targets_bed) if targets_bed else None,
-                        log=_log,
-                    )
+                    logan_avail = set()
 
-        def _job_allows_local(j_dict: dict[str, Any]) -> bool:
-            return bool(j_dict.get("from_direct_args")) or eff_allow_local_manifest
+        if local_unitig_by_idx or logan_avail or analysis_mode == "logan_unitigs":
+            prep_bin, _ = LV.ensure_var_logan_bins()
+            try:
+                _aln_name, _aln_bin = LV._select_var_aligner(mapper, ref_bp=total_genome_bp)
+            except TypeError:
+                _aln_name, _aln_bin = LV._select_var_aligner(mapper)
+            idx_logan_ref = LV.ensure_var_aligner_index(
+                _aln_name, _aln_bin, eff_ref, work_dir, _log, allow_bwa_fallback=(mapper == "auto")
+            )
+            if (
+                _aln_name == "bwa-mem2"
+                and isinstance(idx_logan_ref, Path)
+                and not Path(str(idx_logan_ref) + ".bwt.2bit.64").is_file()
+                and Path(str(idx_logan_ref) + ".bwt").is_file()
+            ):
+                logan_aligner_selected = "bwa"
+            else:
+                logan_aligner_selected = _aln_name
+            logan_span = sum(max(0, e - s) for _, s, e in bed_regions) if bed_regions else total_genome_bp
+            want_k15 = (eff_dep_mode == "on") or (eff_dep_mode == "auto" and logan_span <= 50_000_000)
+            if want_k15:
+                k15_bit_path = LV.build_k15_reference_bitset(
+                    eff_ref,
+                    work_dir / "logan_k15.bit",
+                    prep_bin=prep_bin,
+                    targets_bed=Path(targets_bed) if targets_bed else None,
+                    log=_log,
+                )
 
         # Optional host/off-target 31-mer retention filter for raw FASTQ calling (padded +-150 bp around narrow BEDs, #28)
         kset_tab = None
         has_raw_fq_jobs = any(
-            not (j["src"].strip().upper() in logan_avail and j["src"] not in local_map and j["sample"] not in local_map)
-            and not (analysis_mode == "logan_unitigs" and allow_logan_local_unitigs and Path(j["src"]).is_file())
+            idx_j not in local_unitig_by_idx
+            and not (j["src"].strip().upper() in logan_avail and j["src"] not in local_map and j["sample"] not in local_map)
             and not (
                 j["src"].split("?", 1)[0].lower().endswith((".bam", ".cram"))
                 or (_job_allows_local(j) and not j["src"].startswith(("http://", "https://")) and Path(j["src"]).is_file() and _detect_aln_format(Path(j["src"])) in ("bam", "cram"))
             )
-            for j in jobs
+            for idx_j, j in enumerate(jobs, 1)
         )
         if has_raw_fq_jobs and eff_dep_mode != "off":
             regs_k = _pad_and_merge_regions(bed_regions, ctg_lens, pad_bp=150) if bed_regions else [(cn, 0, ln) for cn, ln in ctg_lens.items()]
@@ -3473,13 +3539,18 @@ def run_variationloop_galaxy(
             s_vcf_gz = work_dir / "vcfs" / f"{idx_j:04d}_{re.sub(r'[^A-Za-z0-9_.-]', '_', sid)}.vcf.gz"
             src_u = src.strip().upper()
             use_logan_for_job = (
-                (src_u in logan_avail and src not in local_map and sid not in local_map)
-                or (analysis_mode == "logan_unitigs" and (allow_logan_local_unitigs or _job_allows_local(job)) and not src.startswith(("http://", "https://")) and Path(src).exists())
+                idx_j in local_unitig_by_idx
+                or (src_u in logan_avail and src not in local_map and sid not in local_map)
             )
             if use_logan_for_job:
                 logan_indexed.append((idx_j, job, s_vcf_gz))
             else:
                 other_indexed.append((idx_j, job, s_vcf_gz))
+
+        if logan_indexed and other_indexed:
+            raise ValueError(
+                "Mixed Logan unitig and raw-read/alignment samples in one cohort are refused"
+            )
 
         results_by_idx: dict[int, tuple[dict[str, Any], Path, str]] = {}
         log_lock = threading.Lock()
@@ -3505,13 +3576,7 @@ def run_variationloop_galaxy(
                 sid = job["sample"]
                 src = job["src"]
                 src_u = src.strip().upper()
-                is_local_u = (
-                    analysis_mode == "logan_unitigs"
-                    and (allow_logan_local_unitigs or _job_allows_local(job))
-                    and not src.startswith(("http://", "https://"))
-                    and Path(src).exists()
-                )
-                local_u = Path(src) if is_local_u else None
+                local_u = local_unitig_by_idx.get(idx_j)
                 cov_tsv = cov_dir / f"{idx_j:04d}.cov.tsv"
                 tel = LV.run_varloop_logan_unitigs(
                     acc=src_u,
@@ -4029,26 +4094,17 @@ def run_variationloop_galaxy(
 
         variants_preview_df = pd.concat(preview_chunks, ignore_index=True) if preview_chunks else pd.DataFrame(columns=var_cols)
 
+        if "logan_unitigs" in used_engines and len(used_engines) > 1:
+            raise ValueError(
+                "Mixed Logan unitig and raw-read/alignment callers in one cohort are refused"
+            )
         eff_mode = (
             analysis_mode
             if analysis_mode != "auto"
             else (next(iter(used_engines)) if len(used_engines) == 1 else ("hybrid_cohort" if used_engines else "diploid_wgs"))
         )
-
+        cohort_quant_route = "logan_unitigs" if "logan_unitigs" in used_engines else "raw_reads"
         hybrid_warn_msg: str | None = None
-        if "logan_unitigs" in used_engines and len(used_engines) > 1:
-            groups_by_eng: dict[str, set[str]] = {}
-            for idx_j, j in enumerate(jobs, 1):
-                tel_j, _, _ = results_by_idx[idx_j]
-                eng_j = str(tel_j.get("calling_engine", "raw_reads"))
-                groups_by_eng.setdefault("logan" if eng_j == "logan_unitigs" else "reads", set()).add(str(j.get("group", "cohort")))
-            hybrid_warn_msg = (
-                "Cohort mixes Logan unitig assembly and raw-read alignment callers across samples "
-                f"(Logan groups: {sorted(groups_by_eng.get('logan', ()))}, read groups: {sorted(groups_by_eng.get('reads', ()))}). "
-                "Cross-engine error models and minor-allele cutoffs differ, so use logan_mode='off' or 'logan_only' for uniform group contrasts."
-            )
-            _log(f"WARNING: {hybrid_warn_msg}")
-            warnings.warn(hybrid_warn_msg, UserWarning, stacklevel=2)
 
         # Build shared sorted `int32` 0-based site arrays per contig once (4 B/site shared across all samples)
         all_lookup_sites = set(cohort_sites_set)
@@ -4366,6 +4422,7 @@ def run_variationloop_galaxy(
 
         summary_stats = {
             "mode": eff_mode,
+            "quantification_route": cohort_quant_route,
             "ploidy": eff_ploidy,
             "min_wsaf": eff_min_wsaf,
             "callable_min_dp": min_callable_dp,
@@ -4412,7 +4469,9 @@ def run_variationloop_galaxy(
                 reads_counted=int(tel_j.get("reads_counted") or 0),
                 median_depth=float(tel_j.get("median_depth") or 0.0),
             )
-            srec["calling_engine"] = str(tel_j.get("calling_engine", eff_mode))
+            eng_s = str(tel_j.get("calling_engine", eff_mode))
+            srec["calling_engine"] = eng_s
+            srec["quantification_route"] = "logan_unitigs" if eng_s == "logan_unitigs" else "raw_reads"
             srec["stop_reason"] = str(tel_j.get("stop_reason", "archive_exhausted"))
             srec["waves_executed"] = int(tel_j.get("waves_executed", 1) or 1)
             srec["pct_archive_streamed"] = float(tel_j.get("pct_archive_streamed", 100.0))
@@ -4422,6 +4481,7 @@ def run_variationloop_galaxy(
             "version": _FOCALOOP_VERSION,
             "blueprint_id": "variationloop",
             "mode": eff_mode,
+            "quantification_route": cohort_quant_route,
             "ploidy": eff_ploidy,
             "min_wsaf": eff_min_wsaf,
             "callable_min_dp": min_callable_dp,
