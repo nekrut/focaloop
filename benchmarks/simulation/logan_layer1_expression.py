@@ -34,6 +34,8 @@ import logan_synth as L  # noqa: E402
 
 READ_LEN = 100
 MIN_TEMPLATE = 150
+ERR = 0.003
+FRAG_MEAN = 200.0
 
 
 def load_catalog(cat_dir: Path):
@@ -74,7 +76,7 @@ def simulate_cohort(cat, out: Path, *, seed: int, pairs_per_sample: float, n_per
         rng.shuffle(tidx)
         r1, r2 = out / f"{s}_1.fastq", out / f"{s}_2.fastq"
         w = L.ReadWriter(r1, r2)
-        L.simulate_pairs(rng, concat, offs, lens, tidx, w, read_len=READ_LEN)
+        L.simulate_pairs(rng, concat, offs, lens, tidx, w, read_len=READ_LEN, frag_mean=FRAG_MEAN, err=ERR)
         w.close()
         unitig_stats[s] = L.build_logan_unitigs([r1, r2], out / f"{s}.unitigs.fa", s.upper(), threads=threads)
         unitig_stats[s]["fastq_bytes"] = r1.stat().st_size + r2.stat().st_size
@@ -127,6 +129,9 @@ def run_logan(out: Path, samples: list[str], ref_gff: Path, threads: int) -> dic
         read_ids=samples, allow_local_manifest_paths=True,
     )
     umap = {r.run_id: out / f"{r.sample}.unitigs.fa" for r in manifest.rna_runs}
+    for r in manifest.rna_runs:
+        # the route reads k-mers per fragment from run metadata; supply the simulated read length
+        r.extra["_ena_meta"] = {"kmers_per_frag": float(2 * (READ_LEN - 30))}
     logs: list[str] = []
     t0 = time.time()
     res = run_logan_expression_cohort(
@@ -299,7 +304,14 @@ def main() -> None:
     ap.add_argument("--pairs", type=float, default=1_000_000)
     ap.add_argument("--shallow-pairs", type=float, default=150_000)
     ap.add_argument("--keep-reads", action="store_true")
+    ap.add_argument("--read-len", type=int, default=100)
+    ap.add_argument("--err", type=float, default=0.003, help="per-base substitution rate")
+    ap.add_argument("--frag-mean", type=float, default=None, help="mean fragment length (default: 2 x read length)")
     args = ap.parse_args()
+    global READ_LEN, MIN_TEMPLATE, ERR, FRAG_MEAN
+    READ_LEN, ERR = args.read_len, args.err
+    MIN_TEMPLATE = max(150, READ_LEN)
+    FRAG_MEAN = args.frag_mean if args.frag_mean is not None else 2.0 * READ_LEN
     plan = []
     for i in range(args.spike_cohorts):
         plan.append((f"spike_{i}", 100 + i, args.pairs, 0.10))
@@ -314,7 +326,8 @@ def main() -> None:
         rec = run_one(args, label, seed, pairs, fde)
         rec["wall_s"] = time.time() - t0
         recs.append(rec)
-        args.out.write_text(json.dumps({"description": "Layer 1 synthetic Logan vs raw, expression", "cohorts": recs}, indent=1) + "\n")
+        args.out.write_text(json.dumps({"description": "Layer 1 synthetic Logan vs raw, expression", "read_len": READ_LEN,
+                                        "err": ERR, "frag_mean": FRAG_MEAN, "cohorts": recs}, indent=1) + "\n")
         print(f"{label}: raw median ratio {rec['raw']['counts']['median_ratio_ge20']:.3f}, "
               f"logan median ratio {rec['logan']['counts']['median_ratio_ge20']:.3f}, {rec['wall_s']:.0f}s", flush=True)
 

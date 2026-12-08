@@ -1,0 +1,157 @@
+{
+ "min_mapq": 20,
+ "isolates": {
+  "DRR130072": {
+   "missed_by_logan": {
+    "n": 74,
+    "categories": {
+     "allele_in_unitigs_not_aligned_over_site": 18,
+     "allele_aligned_low_mapping_quality": 38,
+     "allele_aligned_confidently": 17,
+     "allele_kmers_partial_not_aligned_over_site": 1
+    },
+    "median_frac_allele_kmers_in_unitigs": 1.0,
+    "unitig_abundance_quartiles": [
+     90.425,
+     150.0,
+     208.625
+    ],
+    "unitig_length_quartiles": [
+     33.0,
+     35.0,
+     39.0
+    ],
+    "alt_mapq_quartiles": [
+     0.0,
+     0.0,
+     50.0
+    ],
+    "present_in_logan_calls_any_af": 0
+   },
+   "called_by_logan": {
+    "n": 1204,
+    "categories": {
+     "allele_aligned_confidently": 1204
+    },
+    "median_frac_allele_kmers_in_unitigs": 1.0,
+    "unitig_abundance_quartiles": [
+     79.6,
+     88.1,
+     96.625
+    ],
+    "unitig_length_quartiles": [
+     41.0,
+     49.0,
+     59.0
+    ],
+    "alt_mapq_quartiles": [
+     60.0,
+     60.0,
+     60.0
+    ],
+    "present_in_logan_calls_any_af": 1204
+   }
+  },
+  "DRR130087": {
+   "missed_by_logan": {
+    "n": 47,
+    "categories": {
+     "allele_aligned_low_mapping_quality": 20,
+     "allele_aligned_confidently": 6,
+     "allele_in_unitigs_not_aligned_over_site": 21
+    },
+    "median_frac_allele_kmers_in_unitigs": 1.0,
+    "unitig_abundance_quartiles": [
+     97.75,
+     185.1,
+     344.1
+    ],
+    "unitig_length_quartiles": [
+     34.0,
+     40.0,
+     48.0
+    ],
+    "alt_mapq_quartiles": [
+     0.0,
+     0.0,
+     9.75
+    ],
+    "present_in_logan_calls_any_af": 0
+   },
+   "called_by_logan": {
+    "n": 774,
+    "categories": {
+     "allele_aligned_confidently": 774
+    },
+    "median_frac_allele_kmers_in_unitigs": 1.0,
+    "unitig_abundance_quartiles": [
+     91.42500000000001,
+     99.4,
+     109.1
+    ],
+    "unitig_length_quartiles": [
+     51.0,
+     61.0,
+     91.0
+    ],
+    "alt_mapq_quartiles": [
+     60.0,
+     60.0,
+     60.0
+    ],
+    "present_in_logan_calls_any_af": 774
+   }
+  },
+  "DRR130099": {
+   "missed_by_logan": {
+    "n": 57,
+    "categories": {
+     "allele_in_unitigs_not_aligned_over_site": 14,
+     "allele_aligned_low_mapping_quality": 28,
+     "allele_aligned_confidently": 13,
+     "allele_kmers_partial_not_aligned_over_site": 2
+    },
+    "median_frac_allele_kmers_in_unitigs": 1.0,
+    "unitig_abundance_quartiles": [
+     79.4,
+     115.8,
+     186.8
+    ],
+    "unitig_length_quartiles": [
+     35.0,
+     40.0,
+     48.0
+    ],
+    "alt_mapq_quartiles": [
+     0.0,
+     0.0,
+     44.0
+    ],
+    "present_in_logan_calls_any_af": 0
+   },
+   "called_by_logan": {
+    "n": 1190,
+    "categories": {
+     "allele_aligned_confidently": 1190
+    },
+    "median_frac_allele_kmers_in_unitigs": 1.0,
+    "unitig_abundance_quartiles": [
+     74.625,
+     83.3,
+     93.3
+    ],
+    "unitig_length_quartiles": [
+     49.0,
+     59.0,
+     78.0
+    ],
+    "alt_mapq_quartiles": [
+     60.0,
+     60.0,
+     60.0
+    ],
+    "present_in_logan_calls_any_af": 1190
+   }
+  }
+ }
+}
