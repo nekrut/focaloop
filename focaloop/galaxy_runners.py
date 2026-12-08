@@ -525,7 +525,7 @@ def run_panexpr_galaxy(
     organism_mode: str = "auto",
     source_mode: str = "auto",
     design: str = "~condition",
-    max_byte_fraction: float = 0.12,
+    max_byte_fraction: float | None = None,
     v_tech_target: float = 0.25,
     delta_lfc_stop: float = 0.05,
     enable_zoom: bool = True,
@@ -535,6 +535,7 @@ def run_panexpr_galaxy(
     disallow_local_manifest_paths: bool = False,
     allow_local_manifest_paths: bool | None = None,
     enable_bio_holdout: bool = False,
+    adaptive_stop: bool = True,
 ) -> dict[str, Any]:
     """Execute full 5-stage PanExpr loop and emit Galaxy DE table, HTML report, and warm state bundle."""
     from .panexpr.catalog import AssemblySpec, build_catalog
@@ -711,9 +712,19 @@ def run_panexpr_galaxy(
         gc.collect()
         _log(f"Stage 1 winner: {winner} ({t_tour:.1f}s)")
 
-        max_pct = float(max_byte_fraction) * 100.0 if max_byte_fraction <= 1.0 else float(max_byte_fraction)
+        from .runners_expression import resolve_effective_max_byte_fraction
+
+        eff_max_byte_fraction, explicit_byte_cap = resolve_effective_max_byte_fraction(
+            max_byte_fraction, adaptive_stop=bool(adaptive_stop)
+        )
+        max_pct = (
+            float(eff_max_byte_fraction) * 100.0
+            if eff_max_byte_fraction <= 1.0
+            else float(eff_max_byte_fraction)
+        )
         init_frac = min(0.004, max_pct / 400.0) if max_pct < 100.0 else 0.15
         use_length_offsets = (org_mode == "eukaryotic") or (len(specs) > 1)
+        eff_delta_lfc_stop = float(delta_lfc_stop) if adaptive_stop else -1.0
         loop_cfg = LoopConfig(
             contrast=contrast_list,
             design=design,
@@ -724,7 +735,7 @@ def run_panexpr_galaxy(
             max_iterations=12,
             min_iterations=2,
             max_bytes_pct=max_pct,
-            delta_lfc_stop=delta_lfc_stop,
+            delta_lfc_stop=eff_delta_lfc_stop,
             tech_var_stop=v_tech_target,
             zoom=enable_zoom,
             zoom_extra_fraction=min(0.01, max_pct / 100.0 * 0.15),
@@ -736,6 +747,18 @@ def run_panexpr_galaxy(
         pan_state_dir = state_root / "panexpr_state"
         loop = Focaloop(catalog, manifest_disc, win_kernel, loop_cfg, pan_state_dir, log=_log)
         rep = loop.run()
+        if str(rep.stop_reason or "").strip().lower() in ("budget_cap_reached", "converged_at_budget_cap"):
+            if explicit_byte_cap:
+                _log(
+                    f"Byte cap ended the run at {rep.pct_archive:.2f}% of archive "
+                    f"(explicit --max-byte-fraction={eff_max_byte_fraction:g}, stop={rep.stop_reason})."
+                )
+            else:
+                _log(
+                    f"Byte cap ended the run at {rep.pct_archive:.2f}% of archive "
+                    f"(default --max-byte-fraction={eff_max_byte_fraction:g}, stop={rep.stop_reason}, "
+                    "pass --max-byte-fraction 1.0 or --no-adaptive-stop for full archive depth)."
+                )
 
         zctx_saved = getattr(loop, "_last_zoom_ctx", None)
         if zctx_saved and zctx_saved.get("groups"):

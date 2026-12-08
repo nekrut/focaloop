@@ -898,6 +898,27 @@ def _salmon_eff_lengths(q_dir: Path) -> dict[str, float]:
     return out
 
 
+_SALMON_MIN_ASSIGNED_CACHE: dict[str, bool] = {}
+
+
+def _salmon_supports_min_assigned_frags(exe: str) -> bool:
+    """Return True only when salmon quant accepts ``--minAssignedFrags`` (C++ salmon 1.x, removed in Rust salmon 2.x)."""
+    hit = _SALMON_MIN_ASSIGNED_CACHE.get(exe)
+    if hit is not None:
+        return hit
+    supports = True
+    try:
+        r = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
+        ver_txt = f"{r.stdout or ''} {r.stderr or ''}".strip()
+        m = _re.search(r"salmon\s+(\d+)\.", ver_txt, _re.IGNORECASE)
+        if m and int(m.group(1)) >= 2:
+            supports = False
+    except Exception:
+        pass
+    _SALMON_MIN_ASSIGNED_CACHE[exe] = supports
+    return supports
+
+
 class SalmonKernel(Kernel):
     name = "salmon"
     label = "salmon selective alignment (--dumpEqWeights)"
@@ -953,9 +974,10 @@ class SalmonKernel(Kernel):
             td = Path(td)
             f1 = td / "r1.fq"
             write_fastq(f1, r1_in, "/1" if r2_in is not None else "")
-            cmd = [tool_path("salmon"), "quant", "-i", str(self.index_paths["idx"]), "-l", "A", "-p", str(self.threads),
+            salmon_exe = tool_path("salmon")
+            cmd = [salmon_exe, "quant", "-i", str(self.index_paths["idx"]), "-l", "A", "-p", str(self.threads),
                    "-o", str(td / "q"), "--dumpEqWeights", "-q"]
-            if "--minAssignedFrags" not in self.extra_args:
+            if "--minAssignedFrags" not in self.extra_args and salmon_exe and _salmon_supports_min_assigned_frags(salmon_exe):
                 cmd += ["--minAssignedFrags", "1"]
             cmd += list(self.extra_args)
             if trace:

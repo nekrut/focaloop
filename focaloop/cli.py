@@ -126,6 +126,7 @@ def cmd_panexpr(a: argparse.Namespace) -> int:
             disallow_local_manifest_paths=a.disallow_local_manifest_paths,
             allow_local_manifest_paths=a.allow_local_manifest_paths,
             enable_bio_holdout=a.enable_bio_holdout,
+            adaptive_stop=a.adaptive_stop,
         )
     except Exception as exc:
         _err(str(exc))
@@ -225,6 +226,7 @@ def cmd_expressionloop(a: argparse.Namespace) -> int:
             v_tech_target=a.v_tech_target,
             delta_lfc_stop=a.delta_lfc_stop,
             min_mapped_per_sample=a.min_mapped_per_sample,
+            max_mapped_per_sample=a.max_mapped_per_sample,
             enable_zoom=not a.no_zoom,
             enable_abundant_filter=not a.no_abundant_filter,
             filter_mode=a.filter_mode,
@@ -916,9 +918,21 @@ def build_parser() -> argparse.ArgumentParser:
     pe.add_argument("--design", default="~condition", help="model formula (default: ~condition)")
     pe.add_argument("--organism-mode", choices=("auto", "eukaryotic", "prokaryotic"), default="auto")
     pe.add_argument("--source-mode", choices=("auto", "http_range", "sra_odp", "local_bytes"), default="auto")
-    pe.add_argument("--max-byte-fraction", type=float, default=0.12, help="max archive fraction (0.12 or 12.0)")
+    pe.add_argument(
+        "--max-byte-fraction",
+        type=float,
+        default=None,
+        help="max archive fraction (default: 0.12 with adaptive stopping, or 1.0 with --no-adaptive-stop)",
+    )
     pe.add_argument("--v-tech-target", type=float, default=0.25, help="median V_tech/(V_tech+V_bio) stop gate")
     pe.add_argument("--delta-lfc-stop", type=float, default=0.05)
+    pe.add_argument("--adaptive-stop", action="store_true", dest="adaptive_stop", default=True, help="enable adaptive variance-ratio early stopping")
+    pe.add_argument(
+        "--no-adaptive-stop",
+        action="store_false",
+        dest="adaptive_stop",
+        help="disable early stopping and stream full archive depth (100 percent unless --max-byte-fraction is explicitly set)",
+    )
     pe.add_argument("--no-zoom", action="store_true", help="disable Stage-5 31-mer borderline zoom")
     pe.add_argument(
         "--enable-bio-holdout",
@@ -991,12 +1005,23 @@ def build_parser() -> argparse.ArgumentParser:
     el.add_argument("--source-mode", choices=("auto", "http_range", "sra_odp", "local_bytes"), default="auto")
     el.add_argument("--logan-mode", choices=("auto", "logan_only", "off"), default="auto", help="stream pre-assembled Logan unitigs for public SRA/ENA runs when available")
     el.add_argument("--logan-min-ka", type=float, default=0.0, help="minimum k-mer abundance (ka) cutoff for Logan unitigs (default: 0.0)")
-    el.add_argument("--max-byte-fraction", type=float, default=0.12, help="max file fraction to read (0.005 to 1.0)")
+    el.add_argument(
+        "--max-byte-fraction",
+        type=float,
+        default=None,
+        help="max file fraction to read (0.005 to 1.0, default: 0.12 with adaptive stopping, or 1.0 with --no-adaptive-stop)",
+    )
     el.add_argument("--v-tech-target", type=float, default=0.25, help="target sequencing-noise share of total variance")
     el.add_argument("--delta-lfc-stop", type=float, default=0.05)
     el.add_argument("--adaptive-stop", action="store_true", dest="adaptive_stop", default=True, help="enable adaptive variance-ratio early stopping")
-    el.add_argument("--no-adaptive-stop", action="store_false", dest="adaptive_stop", help="disable early stopping and stream the full budget")
+    el.add_argument(
+        "--no-adaptive-stop",
+        action="store_false",
+        dest="adaptive_stop",
+        help="disable early stopping and stream full archive depth (100 percent unless --max-byte-fraction is explicitly set)",
+    )
     el.add_argument("--min-mapped-per-sample", type=int, default=None)
+    el.add_argument("--max-mapped-per-sample", type=int, default=None, help="optional hard ceiling on mapped fragments per sample")
     el.add_argument("--zoom", action="store_false", dest="no_zoom", default=False, help="enable extra scan for borderline genes")
     el.add_argument("--no-zoom", action="store_true", dest="no_zoom", help="disable extra scan for borderline genes")
     el.add_argument("--abundant-filter", action="store_false", dest="no_abundant_filter", default=False, help="skip saturated abundant transcripts during borderline scan")

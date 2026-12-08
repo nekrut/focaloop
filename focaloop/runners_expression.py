@@ -1651,6 +1651,27 @@ def _init_empty_ledger(store: FocaloopStateStore, alpha_budget: float = 0.05) ->
     return HypothesisLedger.from_store(store, alpha_budget=alpha_budget)
 
 
+# P0.1 prepared constant: keep shipped default byte cap at 0.12 pending explicit owner approval.
+DEFAULT_EXPRESSION_MAX_BYTE_FRACTION: float = 0.12
+
+
+def resolve_effective_max_byte_fraction(
+    max_byte_fraction: float | None,
+    *,
+    adaptive_stop: bool = True,
+) -> tuple[float, bool]:
+    """Resolve effective archive byte-fraction ceiling and whether user explicitly set a cap.
+
+    When ``--no-adaptive-stop`` (``adaptive_stop=False``) is requested without an explicit
+    ``--max-byte-fraction``, lift the byte cap to ``1.0`` (100 percent of archive) so
+    ``--no-adaptive-stop`` streams full depth. When ``adaptive_stop=True`` and no explicit
+    cap is supplied, use ``DEFAULT_EXPRESSION_MAX_BYTE_FRACTION`` (currently ``0.12``).
+    """
+    if max_byte_fraction is None:
+        return (DEFAULT_EXPRESSION_MAX_BYTE_FRACTION if bool(adaptive_stop) else 1.0), False
+    return float(max_byte_fraction), True
+
+
 def run_expressionloop_galaxy(
     *,
     manifest_path: str | Path,
@@ -1685,10 +1706,11 @@ def run_expressionloop_galaxy(
     design: str = "~condition",
     covariates: Sequence[str] | str | None = None,
     followup_contrasts: Sequence[str] | str | None = None,
-    max_byte_fraction: float = 0.12,
+    max_byte_fraction: float | None = None,
     v_tech_target: float = 0.25,
     delta_lfc_stop: float = 0.05,
     min_mapped_per_sample: int | None = None,
+    max_mapped_per_sample: int | None = None,
     enable_zoom: bool = True,
     enable_abundant_filter: bool = True,
     filter_mode: str = "auto",
@@ -2340,11 +2362,19 @@ def run_expressionloop_galaxy(
             sample_meta_df = sample_meta_df.copy()
             sample_meta_df["holdout_partition"] = "discovery"
 
-        max_pct = float(max_byte_fraction) * 100.0 if max_byte_fraction <= 1.0 else float(max_byte_fraction)
+        eff_max_byte_fraction, explicit_byte_cap = resolve_effective_max_byte_fraction(
+            max_byte_fraction, adaptive_stop=bool(adaptive_stop)
+        )
+        max_pct = (
+            float(eff_max_byte_fraction) * 100.0
+            if eff_max_byte_fraction <= 1.0
+            else float(eff_max_byte_fraction)
+        )
         init_frac = min(0.004, max_pct / 400.0) if max_pct < 100.0 else 0.15
         growth_val = 2.2 if max_pct < 100.0 else 1.65
         use_length_offsets = (org_mode == "eukaryotic") or (len(specs) > 1)
         floor_val = int(min_mapped_per_sample) if (min_mapped_per_sample is not None and min_mapped_per_sample > 0) else None
+        ceil_val = int(max_mapped_per_sample) if (max_mapped_per_sample is not None and max_mapped_per_sample > 0) else None
         eff_delta_lfc_stop = float(delta_lfc_stop) if adaptive_stop else -1.0
         loop_cfg = LoopConfig(
             contrast=contrast_list,
@@ -2365,6 +2395,7 @@ def run_expressionloop_galaxy(
             fetch_workers=min(8, max(1, threads)),
             sample_metadata=disc_meta_df,
             min_mapped_per_sample=floor_val,
+            max_mapped_per_sample=ceil_val,
             abundant_sieve=bool(enable_abundant_filter),
             sieve_mode=filter_mode if filter_mode in ("auto", "include", "deplete") else "auto",
         )
@@ -2564,6 +2595,18 @@ def run_expressionloop_galaxy(
         bridge_map = _build_ortholog_bridge_map(catalog)
         de_raw = rep.de_postzoom if (rep.de_postzoom is not None and not rep.de_postzoom.empty) else rep.de_prezoom
         stop_reason_low = str(rep.stop_reason or "").strip().lower()
+        if stop_reason_low in ("budget_cap_reached", "converged_at_budget_cap", "max_bytes_pct_cap"):
+            if explicit_byte_cap:
+                _log(
+                    f"Byte cap ended the run at {rep.pct_archive:.2f}% of archive "
+                    f"(explicit --max-byte-fraction={eff_max_byte_fraction:g}, stop={rep.stop_reason})."
+                )
+            else:
+                _log(
+                    f"Byte cap ended the run at {rep.pct_archive:.2f}% of archive "
+                    f"(default --max-byte-fraction={eff_max_byte_fraction:g}, stop={rep.stop_reason}, "
+                    "pass --max-byte-fraction 1.0 or --no-adaptive-stop for full archive depth)."
+                )
         de_converged = bool(rep.converged) and stop_reason_low not in (
             "budget_cap_reached",
             "converged_at_budget_cap",
@@ -2660,6 +2703,8 @@ def run_expressionloop_galaxy(
             "stop_reason": rep.stop_reason,
             "converged": de_converged,
             "adaptive_stop": bool(adaptive_stop),
+            "max_byte_fraction_effective": eff_max_byte_fraction,
+            "user_set_max_byte_fraction": explicit_byte_cap,
             "floors_met": bool(rep.floors_met),
             "total_archive_bytes": disc_manifest.total_archive_bytes,
             "bytes_streamed_global": rep.bytes_global,

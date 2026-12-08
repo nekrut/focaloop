@@ -71,6 +71,7 @@ class LoopConfig:
     use_island_pc_router: bool = False
     use_dothash_dedup: bool = False
     min_mapped_per_sample: int | None = None
+    max_mapped_per_sample: int | None = None
     abundant_sieve: bool = True
     abundant_sieve_force: bool = False
     sieve_mode: str = "auto"
@@ -826,10 +827,20 @@ class Focaloop:
                 pct >= self._global_bytes_cap_pct() - 1e-6
                 or (self._last_alloc_cap_clipped and it >= cfg.min_iterations and pct >= self._global_bytes_cap_pct() * 0.98)
             )
+            sample_cap_hit = False
+            if cfg.max_mapped_per_sample is not None and int(cfg.max_mapped_per_sample) > 0:
+                focal_cap = [r for r in self.manifest.rna_runs if self._focal(r)]
+                if focal_cap:
+                    by_s_cap: dict[str, float] = {}
+                    for r_c in focal_cap:
+                        by_s_cap[r_c.sample] = by_s_cap.get(r_c.sample, 0.0) + float(self.accs[r_c.run_id].n_mapped)
+                    sample_cap_hit = bool(by_s_cap) and all(v >= float(cfg.max_mapped_per_sample) for v in by_s_cap.values())
             if exhausted:
                 reason = "converged_at_exhaustion" if converged else "archive_exhausted"
             elif cap_hit:
                 reason = "converged_at_budget_cap" if converged else "budget_cap_reached"
+            elif sample_cap_hit:
+                reason = "converged_at_sample_depth_cap" if converged else "sample_depth_cap_reached"
             elif converged:
                 reason = "converged_tech_var_below_bio_var"
             if reason and extra.get("used_fast_de"):
