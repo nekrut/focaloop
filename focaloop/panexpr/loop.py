@@ -105,10 +105,79 @@ class LoopReport:
     skipped_unpaired_mates: dict[str, int] = field(default_factory=dict)
     converged: bool = False
     floors_met: bool = True
+    binding_condition: str = ""
+    effective_min_mapped_per_sample: int = 0
 
     @property
     def zoom_ran(self) -> bool:
         return "target_counts_zoom" in self.paths
+
+
+def effective_min_mapped_per_sample(
+    n_groups: int,
+    override: int | None = None,
+) -> int:
+    """Minimum mapped fragments per sample required before early variance stopping may fire.
+
+    At 150 mapped fragments per catalog gene group (clamped to [500k, 5M] for catalogs with
+    at least 500 groups), size factors and empirical-Bayes NB dispersion estimates stabilize
+    (~250-350 reads per expressed gene) without eclipsing the data-dependent convergence
+    checks (median |delta_LFC| < delta_lfc_stop and V_tech/(V_tech+V_bio) <= tech_var_stop)
+    on compact eukaryotic or moderate-depth cohorts.
+    """
+    if override is not None:
+        return max(0, int(override))
+    if int(n_groups) < 500:
+        return 0
+    return min(5_000_000, max(500_000, 150 * int(n_groups)))
+
+
+def _active_stop_blockers(
+    *,
+    iteration: int,
+    min_iterations: int,
+    floors_met: bool,
+    worst_delta: float,
+    delta_lfc_stop: float,
+    worst_tech: float,
+    tech_var_stop: float,
+) -> list[str]:
+    """Return ordered list of conditions currently preventing adaptive early stopping."""
+    blockers: list[str] = []
+    if iteration < min_iterations:
+        blockers.append("min_iterations")
+    if delta_lfc_stop < 0.0:
+        blockers.append("adaptive_stop_disabled")
+    else:
+        if not floors_met:
+            blockers.append("depth_floor")
+        if np.isnan(worst_delta) or worst_delta >= delta_lfc_stop:
+            blockers.append("delta_lfc")
+        if np.isnan(worst_tech) or worst_tech > tech_var_stop:
+            blockers.append("tech_var")
+    return blockers
+
+
+def _format_binding_condition(
+    reason: str,
+    blockers: list[str],
+    prev_blockers: list[str],
+) -> str:
+    """Summarize which condition blocked stopping on this wave or triggered loop termination."""
+    if not reason:
+        return "blocked:" + ("+".join(blockers) if blockers else "none")
+    unmet_suffix = f"(unmet={'+'.join(blockers)})" if blockers else ""
+    if reason == "converged_tech_var_below_bio_var":
+        cleared = [b for b in prev_blockers if b != "min_iterations"] or prev_blockers
+        cleared_tag = "+".join(cleared) if cleared else "all_checks_met"
+        return f"triggered:convergence(cleared={cleared_tag})"
+    if reason in ("budget_cap_reached", "converged_at_budget_cap"):
+        return f"triggered:byte_cap{unmet_suffix}"
+    if reason in ("sample_depth_cap_reached", "converged_at_sample_depth_cap"):
+        return f"triggered:sample_depth_cap{unmet_suffix}"
+    if reason in ("archive_exhausted", "converged_at_exhaustion"):
+        return f"triggered:archive_exhausted{unmet_suffix}"
+    return f"triggered:{reason}{unmet_suffix}"
 
 
 class Focaloop:
@@ -190,17 +259,12 @@ class Focaloop:
         return ac is None or r.condition in ac
 
     def _effective_min_mapped_per_sample(self) -> int:
-        if self.cfg.min_mapped_per_sample is not None:
-            return max(0, int(self.cfg.min_mapped_per_sample))
-        n_groups = len(self.catalog.groups)
-        if n_groups < 500:
-            return 0
-        return min(15_000_000, max(1_500_000, 750 * n_groups))
+        return effective_min_mapped_per_sample(len(self.catalog.groups), self.cfg.min_mapped_per_sample)
 
     def _floor_aware_next_fraction(self, cur_frac: float, cum_pct: float) -> float:
         """Compute next iteration increment fraction using empirical per-sample mapped-reads-per-byte."""
         floor = self._effective_min_mapped_per_sample()
-        if floor < 1_000_000:
+        if floor < 400_000:
             return cur_frac * self.cfg.growth
         focal = [r for r in self.manifest.rna_runs if self._focal(r)]
         if not focal:
@@ -860,16 +924,30 @@ class Focaloop:
                         reason = "budget_cap_reached"
                     elif it < cfg.max_iterations:
                         reason = ""
+                worst_tech = max(worst_tech, med_tech)
+            cur_blockers = _active_stop_blockers(
+                iteration=it,
+                min_iterations=cfg.min_iterations,
+                floors_met=bool(floors_met),
+                worst_delta=worst_delta,
+                delta_lfc_stop=cfg.delta_lfc_stop,
+                worst_tech=worst_tech,
+                tech_var_stop=cfg.tech_var_stop,
+            )
+            prev_bl = telemetry[-1].get("active_blockers", []) if telemetry else []
+            eff_reason_for_binding = reason or ("max_iterations" if it >= cfg.max_iterations else "")
+            binding_cond = _format_binding_condition(eff_reason_for_binding, cur_blockers, prev_bl)
             last_converged = bool(converged)
             telemetry.append({
                 "iteration": it, "stage": "global", "cum_bytes": int(cum), "pct_archive": pct, "total_reads": int(total_reads),
                 "mapped_reads": int(mapped), "n_expressed_genes": int(len(expressed)),
                 "median_abs_delta_lfc": med_delta, "p90_abs_delta_lfc": p90_delta, "p95_abs_delta_lfc": p95_delta,
                 "median_tech_var_fraction": med_tech, "n_deg_fdr05": n_deg, "wall_seconds": time.time() - t_it, "stop_reason": reason,
+                "floors_met": bool(floors_met), "active_blockers": cur_blockers, "binding_condition": binding_cond,
             })
             self.log(f"  [iter {it}] {cum / 1e6:9.1f} MB ({pct:5.2f}%) reads={total_reads:,} mapped={mapped:,} expressed={len(expressed):,} "
                      f"DEG={n_deg} median|dLFC|={med_delta:.4f} p90|dLFC|={p90_delta:.4f} median_tech_var={med_tech:.3f} "
-                     f"floors_met={floors_met} [{time.time() - t_it:.1f}s] {reason}")
+                     f"floors_met={floors_met} binding={binding_cond} [{time.time() - t_it:.1f}s] {reason}")
             prev_de = de
             prev_sec_de = cur_sec_de
             last_sec_de = cur_sec_de
@@ -1112,6 +1190,19 @@ class Focaloop:
                     self.state.write("dothash_sketches", pa.Table.from_pylist(dh_rows), DOTHASH_SKETCH_SCHEMA)
                 )
         wall = time.time() - t_start
+        eff_floor_final = self._effective_min_mapped_per_sample()
+        global_tel = [t for t in telemetry if t.get("stage") == "global"]
+        final_binding = str(global_tel[-1].get("binding_condition") or "") if global_tel else f"triggered:{stop_reason}"
+        if stop_reason in ("archive_exhausted", "converged_at_exhaustion") and not final_binding.startswith("triggered:archive_exhausted"):
+            last_bl = global_tel[-1].get("active_blockers", []) if global_tel else []
+            final_binding = _format_binding_condition(stop_reason, last_bl, [])
+        elif stop_reason == "converged_at_budget_cap" and not final_binding.startswith("triggered:byte_cap"):
+            last_bl = global_tel[-1].get("active_blockers", []) if global_tel else []
+            final_binding = _format_binding_condition(stop_reason, last_bl, [])
+        self.log(
+            f"  [stop] reason={stop_reason} binding={final_binding} "
+            f"depth_floor_per_sample={eff_floor_final:,} floors_met={last_floors_met}"
+        )
         return LoopReport(
             it, stop_reason, bytes_global, bytes_zoom, total_pct,
             wall, io_tot, map_tot, solve_tot, telemetry, schedule, p1_asm, p2_asm, extra["assembly_prior"], extra["strand"],
@@ -1120,6 +1211,8 @@ class Focaloop:
             skipped_unpaired_mates=unpaired_by_run,
             converged=last_converged,
             floors_met=last_floors_met,
+            binding_condition=final_binding,
+            effective_min_mapped_per_sample=eff_floor_final,
         )
 
     def _sample_depth_scale(self, samples: list[str], zoom_res: ZoomResult) -> pd.Series:

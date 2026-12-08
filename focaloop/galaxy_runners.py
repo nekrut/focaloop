@@ -896,6 +896,8 @@ def run_panexpr_galaxy(
             "winner": winner,
             "iterations": rep.iterations,
             "stop_reason": rep.stop_reason,
+            "binding_condition": rep.binding_condition,
+            "effective_min_mapped_per_sample": rep.effective_min_mapped_per_sample,
             "converged": de_conv_pe,
             "floors_met": bool(rep.floors_met),
             "total_archive_bytes": manifest_disc.total_archive_bytes,

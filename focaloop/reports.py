@@ -365,6 +365,15 @@ def render_panexpr_report(
         else f"{len(scoreboard)} aligners benchmarked on {int(loop_summary.get('tournament_reads', 0)):,} reads"
     )
     stop_pretty = _pretty_stop_reason(loop_summary.get("stop_reason"))
+    binding_raw = str(loop_summary.get("binding_condition") or "").strip()
+    eff_floor_rep = int(loop_summary.get("effective_min_mapped_per_sample", 0) or 0)
+    binding_sub = f" · {_esc(binding_raw)}" if binding_raw else ""
+    floor_note_html = (
+        f" &nbsp;·&nbsp; Stop rule: <code>{_esc(binding_raw)}</code>"
+        + (f" (depth floor: {eff_floor_rep:,} mapped/sample)" if eff_floor_rep > 0 and not is_logan else "")
+        if binding_raw
+        else ""
+    )
     priors_pretty = _fmt_assembly_priors(loop_summary.get("assembly_prior"))
 
     if is_logan and not board_rows_html:
@@ -389,7 +398,7 @@ def render_panexpr_report(
     <div>{volc_svg}</div>"""
     else:
         stage34_body = f"""
-    <p>Catalog conditioned across assemblies <code>{_esc(', '.join(catalog_summary.get('assemblies', [])))}</code> ({int(catalog_summary.get('n_groups', 0)):,} gene groups, assembly weights: <code>{_esc(priors_pretty)}</code>).</p>
+    <p>Catalog conditioned across assemblies <code>{_esc(', '.join(catalog_summary.get('assemblies', [])))}</code> ({int(catalog_summary.get('n_groups', 0)):,} gene groups, assembly weights: <code>{_esc(priors_pretty)}</code>){floor_note_html}.</p>
     <div class="grid2">
       <div>{conv_svg}</div>
       <div>{volc_svg}</div>
@@ -409,7 +418,7 @@ def render_panexpr_report(
     <div class="kpi"><div class="label">Aligner Engine</div><div class="val">{_esc(winner)}</div><div class="sub">{_esc(winner_sub)}</div></div>
     <div class="kpi"><div class="label">Significant DEGs</div><div class="val">{n_deg:,}</div><div class="sub">FDR &lt; 0.05 across {len(de_df):,} quantified genes</div></div>
     <div class="kpi"><div class="label">Ortholog Bridge</div><div class="val">{n_bridge:,}</div><div class="sub">Primary: {_esc(catalog_summary.get('primary_assembly'))} ({int(catalog_summary.get('n_targets', 0)):,} targets)</div></div>
-    <div class="kpi"><div class="label">Loop Stopping</div><div class="val val-sm">{_esc(stop_pretty)}</div><div class="sub">{int(loop_summary.get('iterations', 0))} {'pass' if is_logan else 'iterations'} · {float(loop_summary.get('wall_seconds', 0.0)):.1f}s</div></div>
+    <div class="kpi"><div class="label">Loop Stopping</div><div class="val val-sm">{_esc(stop_pretty)}</div><div class="sub">{int(loop_summary.get('iterations', 0))} {'pass' if is_logan else 'iterations'} · {float(loop_summary.get('wall_seconds', 0.0)):.1f}s{binding_sub}</div></div>
   </div>
 {stage1_html}
 

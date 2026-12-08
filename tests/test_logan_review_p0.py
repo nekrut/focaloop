@@ -138,3 +138,66 @@ def test_p0_2_no_adaptive_stop_streams_full_archive_end_to_end(tmp_path: Path, c
     assert ls_cap["user_set_max_byte_fraction"] is True
     assert ls_cap["stop_reason"] == "budget_cap_reached"
     assert "explicit --max-byte-fraction=0.35" in err_txt
+    assert "triggered:byte_cap" in ls_cap["binding_condition"]
+
+
+def test_p0_3_depth_floor_calibration_and_binding_condition(tmp_path: Path) -> None:
+    """Calibrated depth floor stops blocking compact eukaryotes and stop point varies with data."""
+    import sys
+    from focaloop.panexpr.loop import effective_min_mapped_per_sample
+
+    # Compact eukaryote (~6,500 yeast groups) now requires ~0.98M mapped/sample rather than 4.9M
+    assert effective_min_mapped_per_sample(400) == 0
+    assert effective_min_mapped_per_sample(2_000) == 500_000
+    assert effective_min_mapped_per_sample(6_500) == 975_000
+    assert effective_min_mapped_per_sample(35_000) == 5_000_000
+    assert effective_min_mapped_per_sample(6_500, override=1_250_000) == 1_250_000
+
+    # Verify HTML report names the binding stop condition
+    ref_fa, gtf, manifest_p = _write_synthetic_expr_cohort(tmp_path, n_reads_per_sample=25_000)
+    rep_html = tmp_path / "p03_report.html"
+    meta = run_expressionloop_galaxy(
+        manifest_path=manifest_p,
+        ref_fasta=ref_fa,
+        ref_gtf=gtf,
+        contrast="condition:treated:control",
+        out_de=tmp_path / "p03_de.tsv",
+        out_report=rep_html,
+        state_dir=tmp_path / "p03_state",
+        allow_local_manifest_paths=True,
+        logan_mode="off",
+        max_byte_fraction=1.0,
+        min_mapped_per_sample=5_000,
+        enable_zoom=False,
+        kernel_names=["mappy"],
+        n_tournament_reads=1_000,
+        threads=2,
+    )
+    ls = meta["loop_summary"]
+    assert ls["binding_condition"].startswith("triggered:")
+    assert ls["effective_min_mapped_per_sample"] == 5_000
+    html_txt = rep_html.read_text(encoding="utf-8")
+    assert ls["binding_condition"] in html_txt
+
+    # On cohorts deeper than the floor (same 750k floor on 5,000 genes, 20M reads/sample),
+    # tight biological dispersion (disp0=0.012, high V_tech share) must stream deeper than
+    # high biological dispersion (disp0=0.25, low V_tech share).
+    sim_dir = Path(__file__).resolve().parent.parent / "benchmarks" / "simulation"
+    if str(sim_dir) not in sys.path:
+        sys.path.insert(0, str(sim_dir))
+    import sim_adaptive_sampling as sim
+
+    high_disp = sim.run_replicate({
+        "label": "high_disp",
+        "spec": {"n_genes": 2000, "n_per_arm": 4, "disp0": 0.25, "lib_mean": 15e6, "frac_de": 0.10, "seed": 21},
+        "loop": {"zoom": False},
+    })
+    tight_disp = sim.run_replicate({
+        "label": "tight_disp",
+        "spec": {"n_genes": 2000, "n_per_arm": 4, "disp0": 0.008, "lib_mean": 15e6, "frac_de": 0.10, "seed": 21},
+        "loop": {"zoom": False},
+    })
+    assert high_disp["stop_reason"] == "converged_tech_var_below_bio_var"
+    assert tight_disp["stop_reason"] == "converged_tech_var_below_bio_var"
+    assert tight_disp["frac_global"] > high_disp["frac_global"] + 0.015
+

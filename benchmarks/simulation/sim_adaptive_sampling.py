@@ -43,6 +43,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from focaloop.panexpr.loop import effective_min_mapped_per_sample  # noqa: E402
 from focaloop.panexpr.solver import (  # noqa: E402
     de_with_uncertainty,
     fast_nb_mom_de,
@@ -174,12 +175,7 @@ class AdaptiveLoop:
 
     # -- helpers mirroring loop.py ----------------------------------------------------
     def floor(self) -> int:
-        if self.p.min_mapped_per_sample is not None:
-            return max(0, int(self.p.min_mapped_per_sample))
-        g = len(self.t.genes)
-        if g < 500:
-            return 0
-        return min(15_000_000, max(1_500_000, 750 * g))
+        return effective_min_mapped_per_sample(len(self.t.genes), self.p.min_mapped_per_sample)
 
     def floors_met(self) -> bool:
         fl = self.floor()
@@ -211,7 +207,7 @@ class AdaptiveLoop:
 
     def next_fraction(self, cur_frac: float, cum_pct: float) -> float:
         fl = self.floor()
-        if fl < 1_000_000:
+        if fl < 400_000:
             return cur_frac * self.p.growth
         est_full = self.total.astype(float)
         need = np.minimum(1.0, (1.06 * fl) / np.maximum(1.0, est_full))
