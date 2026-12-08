@@ -1408,6 +1408,23 @@ def render_variationloop_report(
                 f'<p>{_esc(hybrid_warn)}</p>'
                 '</div>'
             )
+        min_det_af = summary_stats.get("min_detectable_af")
+        depth_lim_af = summary_stats.get("depth_limited_min_af")
+        coh_med_dp = float(summary_stats.get("cohort_median_depth") or 0.0)
+        cfg_wsaf = float(summary_stats.get("min_wsaf") or 0.25)
+        q_route_lbl = str(summary_stats.get("quantification_route") or "")
+        af_floor_kpi = ""
+        if min_det_af is not None:
+            af_sub = f"Configured --min-wsaf {100.0 * cfg_wsaf:.1f}%"
+            if depth_lim_af is not None and coh_med_dp > 0.0:
+                af_sub += f" · depth floor {100.0 * float(depth_lim_af):.1f}% at {coh_med_dp:.1f}x"
+            if q_route_lbl == "logan_unitigs":
+                af_sub += " (Logan k=31 unitigs require higher depth than raw reads below 10% AF)"
+            af_floor_kpi = (
+                f'<div class="kpi"><div class="label">Lowest Detectable AF</div>'
+                f'<div class="val">{100.0 * float(min_det_af):.1f}%</div>'
+                f'<div class="sub">{_esc(af_sub)}</div></div>'
+            )
         body_sections = f"""
   {dup_banner}
   {hybrid_banner}
@@ -1418,6 +1435,7 @@ def render_variationloop_report(
     <div class="kpi"><div class="label">Archive Streamed</div><div class="val">{pct_lbl:.1f}%</div><div class="sub">{stream_sub}</div></div>
     <div class="kpi"><div class="label">PCR Duplicates Filtered</div><div class="val">{n_dup:,}</div><div class="sub">4-way set-associative template dedup</div></div>
     <div class="kpi"><div class="label">Paged Accumulator RAM</div><div class="val">{acc_mb:.2f} MB</div><div class="sub">64 kb lazy-paged C accumulator</div></div>
+    {af_floor_kpi}
   </div>
   <div class="section">
     <h2>Per-Sample Streaming &amp; Calling Telemetry</h2>
@@ -2981,7 +2999,7 @@ def run_variationloop_galaxy(
     eff_surv_panel = str(surveillance_panel or "none").strip().lower()
     if eff_surv_panel not in ("none", "", "pf3d7"):
         raise ValueError(f"Unsupported surveillance_panel {surveillance_panel!r} (expected 'none' or 'pf3d7')")
-    eff_min_wsaf = max(0.05, min(0.99, float(min_wsaf if min_wsaf is not None else logan_min_wsaf)))
+    eff_min_wsaf = max(0.01, min(0.99, float(min_wsaf if min_wsaf is not None else logan_min_wsaf)))
     eff_max_byte_frac = max(0.01, min(1.0, float(max_byte_fraction)))
     eff_adaptive_stop = bool(adaptive_stop)
     min_callable_dp = (
@@ -4419,12 +4437,24 @@ def run_variationloop_galaxy(
 
         agg_bytes_downloaded = int(sum(int(t.get("bytes_downloaded", 0) or 0) for t in sample_tels))
         agg_bytes_processed = int(sum(int(t.get("bytes_processed", 0) or 0) for t in sample_tels))
+        obs_depths = [float(t.get("median_depth") or 0.0) for t in sample_tels if float(t.get("median_depth") or 0.0) > 0.0]
+        cohort_med_depth = round(float(np.median(obs_depths)), 2) if obs_depths else 0.0
+        depth_af_num = 5.0 if cohort_quant_route == "logan_unitigs" else 4.3
+        depth_limited_af = round(min(1.0, depth_af_num / max(cohort_med_depth, 1.0)), 4) if cohort_med_depth > 0.0 else None
+        min_detectable_af = (
+            round(min(1.0, max(eff_min_wsaf, float(depth_limited_af))), 4)
+            if depth_limited_af is not None
+            else round(float(eff_min_wsaf), 4)
+        )
 
         summary_stats = {
             "mode": eff_mode,
             "quantification_route": cohort_quant_route,
             "ploidy": eff_ploidy,
             "min_wsaf": eff_min_wsaf,
+            "cohort_median_depth": cohort_med_depth,
+            "depth_limited_min_af": depth_limited_af,
+            "min_detectable_af": min_detectable_af,
             "callable_min_dp": min_callable_dp,
             "dedup": eff_dedup_mode,
             "adaptive_stop": eff_adaptive_stop,

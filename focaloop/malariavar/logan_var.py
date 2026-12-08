@@ -540,7 +540,12 @@ def run_varloop_logan_unitigs(
     bed_arg = str(targets_bed) if (targets_bed is not None and targets_bed.is_file()) else "-"
     cov_arg = str(out_cov_tsv) if out_cov_tsv is not None else "-"
     eff_ploidy_pre = "haploid" if str(ploidy or "diploid").strip().lower() == "haploid" else "diploid"
-    eff_min_wsaf_pre = max(0.05, min(0.99, float(min_wsaf)))
+    eff_min_wsaf_pre = max(0.01, min(0.99, float(min_wsaf)))
+    eff_max_ka_adapt = (
+        max(1.5, min(float(max_ka_adapt), 1.5 + 10.0 * eff_min_wsaf_pre))
+        if (str(min_ka_mode).strip().lower() == "adapt" and eff_min_wsaf_pre < 0.15)
+        else float(max_ka_adapt)
+    )
     eff_cov_min_dp = (
         int(callable_min_dp)
         if callable_min_dp is not None
@@ -549,7 +554,7 @@ def run_varloop_logan_unitigs(
 
     def _build_aln_cmd(a_name: str, a_bin: str, a_idx: Path) -> list[str]:
         if a_name in ("bwa-mem2", "bwa"):
-            return [a_bin, "mem", "-K", "1000000", "-k", "15", "-T", "22", "-t", str(max(1, threads)), str(a_idx), "-"]
+            return [a_bin, "mem", "-a", "-K", "1000000", "-k", "15", "-T", "22", "-t", str(max(1, threads)), str(a_idx), "-"]
         return [a_bin, "-K", "1M", "-x", "sr", "-k", "15", "-w", "5", "-a", "-t", str(max(1, threads)), str(a_idx), "-"]
 
     def _run_pipeline(a_name: str, a_bin: str, a_idx: Path) -> tuple[list[int], int]:
@@ -614,7 +619,7 @@ def run_varloop_logan_unitigs(
                 prep_stdin = p_decomp.stdout
 
             p_prep = subprocess.Popen(
-                [str(prep_bin), str(min_ka_mode), "0", bit_arg, min_hits, relax_ka, str(max_ka_adapt)],
+                [str(prep_bin), str(min_ka_mode), "0", bit_arg, min_hits, relax_ka, str(eff_max_ka_adapt)],
                 stdin=prep_stdin,
                 stdout=subprocess.PIPE,
                 stderr=f_perr,
@@ -763,8 +768,8 @@ def run_varloop_logan_unitigs(
         ctg_order = {cn: idx for idx, cn in enumerate(ctg_lens.keys())}
 
         eff_ploidy = "haploid" if str(ploidy or "diploid").strip().lower() == "haploid" else "diploid"
-        eff_min_wsaf = max(0.05, min(0.99, float(min_wsaf)))
-        eff_indel_min_wsaf = max(eff_min_wsaf, 0.15)
+        eff_min_wsaf = max(0.01, min(0.99, float(min_wsaf)))
+        eff_indel_min_wsaf = max(eff_min_wsaf, 0.15 if eff_min_wsaf >= 0.15 else max(0.03, eff_min_wsaf))
 
         passing: list[dict[str, Any]] = []
         if not cand_df.empty:
@@ -969,6 +974,9 @@ def run_varloop_logan_unitigs(
         "kept_unitigs": kept_unitigs,
         "drop_ka": int(prep_m.get("drop_ka", 0)),
         "drop_host": int(prep_m.get("drop_host", 0)),
+        "pruned_tips": int(prep_m.get("pruned_tips", 0)),
+        "merged_chains": int(prep_m.get("merged_chains", 0)),
+        "padded_short": int(prep_m.get("padded_short", 0)),
         "eff_min_ka": float(prep_m.get("eff_min_ka", 1.5)),
         "ploidy": eff_ploidy,
         "min_wsaf": float(eff_min_wsaf),

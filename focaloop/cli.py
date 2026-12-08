@@ -1059,7 +1059,19 @@ def build_parser() -> argparse.ArgumentParser:
     vl.add_argument("--logan-mode", choices=("auto", "logan_only", "off"), default="auto", help="use pre-assembled Logan unitigs for public SRA/ENA runs when available")
     vl.add_argument("--logan-min-ka", default="adapt", help="Logan unitig k-mer abundance floor ('adapt' or numeric threshold)")
     vl.add_argument("--ploidy", choices=("haploid", "diploid"), default="diploid", help="calling model ploidy: 'haploid' for continuous WSAF mixtures (haploid parasites, bacteria, viruses, fungi) or 'diploid' for 0/1 and 1/1 genotypes (default: diploid)")
-    vl.add_argument("--min-wsaf", "--logan-min-wsaf", dest="min_wsaf", type=float, default=0.25, help="minimum within-sample allele fraction (WSAF) for haploid/mixed-clone calling and Logan unitigs (default: 0.25)")
+    vl.add_argument(
+        "--min-wsaf",
+        "--logan-min-wsaf",
+        dest="min_wsaf",
+        type=float,
+        default=0.25,
+        help=(
+            "minimum within-sample allele fraction (WSAF) for haploid/mixed-clone calling and Logan unitigs "
+            "(default: 0.25, lower to 0.02-0.05 for minority-clone mixtures). "
+            "Depth sets the lowest detectable allele fraction (~4.3/depth on raw reads vs ~5.0/ka_depth on Logan k=31 unitigs, "
+            "so Logan requires higher sequencing depth than raw reads for <10 percent minority alleles)"
+        ),
+    )
     vl.add_argument("--reads", nargs="+", help="optional local FASTQ(.gz) files for manifest matching")
     vl.add_argument("--read-ids", nargs="+", help="sample identifiers matching --reads or --reads-r1/--reads-r2")
     vl.add_argument("--reads-r1", nargs="+", help="one or more forward R1 FASTQ(.gz) files")

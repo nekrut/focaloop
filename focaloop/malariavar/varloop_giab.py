@@ -925,7 +925,7 @@ def call_diploid_snvs_contig(g: G.Genome, ctg_id: int, cand: dict[str, np.ndarra
         return fs_v, "PASS"
 
     if str(p.ploidy).strip().lower() == "haploid":
-        eff_min_wsaf = max(0.05, min(0.99, float(p.haploid_min_wsaf)))
+        eff_min_wsaf = max(0.01, min(0.99, float(p.haploid_min_wsaf)))
         out_h: list[dict] = []
         ctg_name = g.names[ctg_id]
         bases_str = "ACGT"
@@ -1149,7 +1149,8 @@ def call_diploid_indels_contig(
         # Hom-alt anchor overhang + homopolymer/STR slippage rate: reads ending inside a repeat align as un-gapped M at a0
         err_0 = float(min(0.065, p.indel_base_err + p.indel_hp_err_quad * max(0, hp1 - 4) ** 2))
         if str(p.ploidy).strip().lower() == "haploid":
-            eff_indel_wsaf = max(0.15, min(0.99, float(p.haploid_min_wsaf)))
+            raw_h_wsaf = max(0.01, min(0.99, float(p.haploid_min_wsaf)))
+            eff_indel_wsaf = max(raw_h_wsaf, 0.15 if raw_h_wsaf >= 0.15 else max(0.03, raw_h_wsaf))
             sum_alt_all = sum(int(x[0]) for x in items)
             dp_all = max(max(int(x[5]) for x in items), sum_alt_all)
             rc_all_ind = max(dp_all - sum_alt_all, 0)
@@ -1751,11 +1752,11 @@ def reassemble_active_regions_contig(
 
             row_best_1d = row_best[:, 0]
             if str(p.ploidy).strip().lower() == "haploid":
-                eff_asm_wsaf = max(0.15, min(0.99, float(p.haploid_min_wsaf)))
+                raw_asm_wsaf = max(0.01, min(0.99, float(p.haploid_min_wsaf)))
+                eff_asm_wsaf = max(raw_asm_wsaf, 0.15 if raw_asm_wsaf >= 0.15 else max(0.03, raw_asm_wsaf))
                 best_per_r = np.argmax(ll_mat, axis=1)
                 non_tie_any = (row_best_1d - ll_mat[:, 0] > 0.25) | ((ll_mat[:, 0] - ll_mat[:, 1:].max(axis=1)) > 0.25)
-                win_sub_denom = max(int(non_tie_any.sum()) + n_uncap, 1)
-                ll_ref_only = float(ll_mat[:, 0].sum() + n_uncap * pure_ll[0])
+                n_non_tie_any = int(non_tie_any.sum())
                 # Track per-allele read indices and supporting haplotype indices in `sel`
                 allele_reads: dict[tuple[int, str, str], set[int]] = {}
                 allele_haps: dict[tuple[int, str, str], set[int]] = {}
@@ -1765,17 +1766,56 @@ def reassemble_active_regions_contig(
                     sup_h = int(len(r_idxs))
                     if sup_h < 2:
                         continue
-                    w_hat_single = float(np.clip(sup_h / float(win_sub_denom), 0.01, 0.999))
+                    raw_diffs_h = OZ.decompose_haplotype_diffs(ref_win, cand_haps[h_i], lo, ctg_seq_u8)
+                    atomic_diffs_h: list[tuple[int, str, str]] = []
+                    for p0_d, r_s, a_s in raw_diffs_h:
+                        if len(r_s) == len(a_s) and len(r_s) > 1:
+                            for off_b in range(len(r_s)):
+                                if r_s[off_b] != a_s[off_b]:
+                                    atomic_diffs_h.append((p0_d + off_b, r_s[off_b], a_s[off_b]))
+                        else:
+                            atomic_diffs_h.append((p0_d, r_s, a_s))
+                    if not atomic_diffs_h:
+                        continue
+                    if in_zoom_win:
+                        eff_uncap_h = n_uncap
+                    else:
+                        q_h_pts = np.unique(
+                            np.clip(
+                                np.array([d[0] for d in atomic_diffs_h], dtype=np.int32),
+                                lo_clamp,
+                                hi_clamp,
+                            )
+                        )
+                        dp_h_arr, _, u_h_arr = acc.query_positions(ctg_id, q_h_pts)
+                        u_h_raw = int(u_h_arr.min()) if len(u_h_arr) else raw_uncap
+                        dp_h_raw = int(dp_h_arr.min()) if len(dp_h_arr) else int(dp_mids[w_idx])
+                        max_r_len_h = max(len(d[1]) for d in atomic_diffs_h)
+                        h_span_frac = max(0.05, min(1.0, (obs_L - float(max(1, max_r_len_h) - 1)) / max(obs_L, 1.0)))
+                        u_h_sub = int(round(float(u_h_raw) * h_span_frac * sub_frac))
+                        if is_str:
+                            non_tie_h = int((np.abs(ll_mat[:, h_i] - ll_mat[:, 0]) > 0.25).sum())
+                            max_u_str_h = max(
+                                0,
+                                int(round(float(max(dp_h_raw, int(dp_mids[w_idx]))) * h_span_frac * sub_frac))
+                                - non_tie_h,
+                            )
+                            u_h_sub = min(u_h_sub, max_u_str_h)
+                        eff_uncap_h = max(n_uncap, u_h_sub)
+
+                    win_sub_denom_h = max(n_non_tie_any + eff_uncap_h, 1)
+                    ll_ref_h = float(ll_mat[:, 0].sum() + eff_uncap_h * pure_ll[0])
+                    w_hat_single = float(np.clip(sup_h / float(win_sub_denom_h), 0.01, 0.999))
                     lw_alt = math.log(w_hat_single)
                     lw_ref = math.log(max(1.0 - w_hat_single, 1e-9))
                     ll_mix = float(
                         np.logaddexp(ll_mat[:, 0] + lw_ref, ll_mat[:, h_i] + lw_alt).sum()
-                        + n_uncap * float(np.logaddexp(pure_ll[0] + lw_ref, pure_ll[h_i] + lw_alt))
+                        + eff_uncap_h * float(np.logaddexp(pure_ll[0] + lw_ref, pure_ll[h_i] + lw_alt))
                     )
-                    q_h = min(999.0, max(0.0, 10.0 * max(0.0, ll_mix - ll_ref_only) / LN10))
+                    q_h = min(999.0, max(0.0, 10.0 * max(0.0, ll_mix - ll_ref_h) / LN10))
                     if q_h < p.active_min_qual:
                         continue
-                    for p0_d, r_s, a_s in OZ.decompose_haplotype_diffs(ref_win, cand_haps[h_i], lo, ctg_seq_u8):
+                    for p0_d, r_s, a_s in atomic_diffs_h:
                         key_d = (p0_d, r_s, a_s)
                         s_set = allele_reads.setdefault(key_d, set())
                         s_set.update(int(x) for x in r_idxs)
@@ -1802,18 +1842,25 @@ def reassemble_active_regions_contig(
                         cap_span_sub = int(span_mask.sum())
                         ref_cap_sub = int(((best_per_r == 0) & span_mask).sum())
 
+                    q_a = np.array([min(hi_clamp, max(lo_clamp, p0_d))], dtype=np.int32)
+                    dp_a_arr, _, u_a_arr = acc.query_positions(ctg_id, q_a)
+                    dp_a_raw = int(dp_a_arr[0]) if len(dp_a_arr) else int(dp_mids[w_idx])
+                    a_span_frac = max(0.05, min(1.0, (obs_L - float(max(1, len(r_s)) - 1)) / max(obs_L, 1.0)))
                     if in_zoom_win:
-                        uncap_a_sub = 0
-                    elif is_str:
-                        uncap_a_sub = n_uncap
+                        min_denom_z = int(round(float(dp_a_raw) * a_span_frac * sub_frac))
+                        uncap_a_sub = max(0, min_denom_z - cap_span_sub)
                     else:
-                        q_a = np.array([min(hi_clamp, max(lo_clamp, p0_d))], dtype=np.int32)
-                        _, _, u_a_arr = acc.query_positions(ctg_id, q_a)
                         u_a_raw = int(u_a_arr[0]) if len(u_a_arr) else raw_uncap
                         if u_a_raw == 0 and (p0_d < 48 or a_end_d > L_ctg - 48):
                             u_a_raw = raw_uncap
-                        a_span_frac = max(0.05, min(1.0, (obs_L - float(max(1, len(r_s)) - 1)) / max(obs_L, 1.0)))
                         uncap_a_sub = int(round(float(u_a_raw) * a_span_frac * sub_frac))
+                        if is_str:
+                            max_u_str_a = max(
+                                0,
+                                int(round(float(max(dp_a_raw, int(dp_mids[w_idx]))) * a_span_frac * sub_frac))
+                                - cap_span_sub,
+                            )
+                            uncap_a_sub = max(n_uncap, min(uncap_a_sub, max_u_str_a))
 
                     other_cap_sub = max(0, cap_span_sub - alt_span_sub - ref_cap_sub)
                     denom_sub = max(ref_cap_sub + uncap_a_sub + alt_span_sub + other_cap_sub, alt_span_sub, 1)
@@ -1836,6 +1883,10 @@ def reassemble_active_regions_contig(
                         ref_ad = max(0, int(ref_cap_sub + uncap_a_sub))
                         other_ad = max(0, int(other_cap_sub))
                         dp_full_a = ref_ad + alt_ad + other_ad
+                    med_dp_win = int(np.median(dp_mids)) if len(dp_mids) else 0
+                    min_asm_dp_h = max(5, min(8, med_dp_win // 10)) if med_dp_win >= 25 else 2
+                    if dp_full_a < min_asm_dp_h:
+                        continue
                     asm_records.append(dict(
                         ctg_id=ctg_id, chrom=ctg_name, pos0=p0_d, pos=p0_d + 1,
                         ref=r_s, alt=a_s, gt="1", qual=round(q_best, 2), gq=gq_h,
