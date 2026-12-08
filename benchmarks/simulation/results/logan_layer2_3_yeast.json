@@ -5,11 +5,13 @@
   "calls": {
    "logan": 3011,
    "raw_full": 3256,
+   "raw_default": 1697,
    "logan_wrong_read_length": 2758
   },
   "tested": {
    "logan": 5738,
    "raw_full": 5988,
+   "raw_default": 5744,
    "logan_wrong_read_length": 5573
   },
   "logan_vs_raw_full": {
@@ -44,6 +46,38 @@
    "tested_logan": 5573,
    "tested_raw_full": 5942
   },
+  "raw_default_vs_raw_full": {
+   "genes_compared": 6080,
+   "calls_raw_default": 1697,
+   "calls_raw_full": 3256,
+   "calls_both": 1650,
+   "only_raw_default": 47,
+   "only_raw_full": 1606,
+   "jaccard": 0.49954586739327883,
+   "opposite_sign_among_both": 0,
+   "lfc_pearson_expressed": 0.9272649799429071,
+   "lfc_spearman_expressed": 0.9062527848001877,
+   "lfc_slope_raw_default_on_raw_full_among_raw_full_calls": 0.8148740549049369,
+   "median_abs_lfc_diff_expressed": 0.1003036873640964,
+   "tested_raw_default": 5744,
+   "tested_raw_full": 5988
+  },
+  "logan_vs_raw_default": {
+   "genes_compared": 5975,
+   "calls_logan": 3011,
+   "calls_raw_default": 1693,
+   "calls_both": 1517,
+   "only_logan": 1494,
+   "only_raw_default": 176,
+   "jaccard": 0.4759962347034829,
+   "opposite_sign_among_both": 0,
+   "lfc_pearson_expressed": 0.9004018604708866,
+   "lfc_spearman_expressed": 0.8634376794558151,
+   "lfc_slope_logan_on_raw_default_among_raw_default_calls": 1.263940879998872,
+   "median_abs_lfc_diff_expressed": 0.19354019167029707,
+   "tested_logan": 5738,
+   "tested_raw_default": 5720
+  },
   "deleted_gene_YOR290C": {
    "logan": {
     "log2fc": -11.070814408591056,
@@ -52,6 +86,10 @@
    "raw_full": {
     "log2fc": -8.72460080068383,
     "padj": 1.202156198486586e-70
+   },
+   "raw_default": {
+    "log2fc": -6.959510602473152,
+    "padj": 1.9575571781726474e-15
    },
    "logan_wrong_read_length": {
     "log2fc": -9.335045596085996,
@@ -228,6 +266,17 @@
    "max_false_calls": 308,
    "frac_splits_with_false_call": 0.125,
    "mean_genes_in_bh": 5184.5
+  },
+  "raw_default": {
+   "splits": 40,
+   "n_per_arm": 8,
+   "null_frac_p_lt_05": 0.03370277078085642,
+   "null_frac_p_lt_01": 0.006582703610411419,
+   "mean_false_calls": 0.225,
+   "median_false_calls": 0.0,
+   "max_false_calls": 2,
+   "frac_splits_with_false_call": 0.175,
+   "mean_genes_in_bh": 5617.0
   },
   "paired_by_split": {
    "mean_false_calls_logan_only": 15.75,
