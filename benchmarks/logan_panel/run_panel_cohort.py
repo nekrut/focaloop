@@ -313,49 +313,49 @@ def download_run_fastqs(acc: str, layout: str, fastq_ftp: str, dst_dir: Path, th
         if se.is_file() and se.stat().st_size > 100:
             return [se], se.stat().st_size
 
-    # 1. Try xsra dump from AWS S3 ODP (fast within US academic cloud)
-    xdir = dst_dir / f"_xsra_{acc}"
-    shutil.rmtree(xdir, ignore_errors=True)
-    xdir.mkdir(parents=True, exist_ok=True)
-    xres = subprocess.run(
-        ["xsra", "dump", "-s", "-t", "-c", "g", "-T", str(max(2, min(12, threads))), "-o", str(xdir), "-p", f"{acc}_", acc],
-        capture_output=True, text=True,
-    )
-    segs = sorted(p for p in xdir.glob(f"{acc}_*.fq.gz") if p.stat().st_size > 100) + sorted(
-        p for p in xdir.glob(f"{acc}_*.fastq.gz") if p.stat().st_size > 100
-    )
-    # Deduplicate while preserving order
-    segs = list(dict.fromkeys(segs))
-    if xres.returncode == 0:
-        if layout == "PAIRED" and len(segs) >= 2:
-            # Take the two largest biological segments if 3 segments exist
-            if len(segs) > 2:
-                segs = sorted(segs, key=lambda p: p.stat().st_size, reverse=True)[:2]
-                segs.sort(key=lambda p: p.name)
-            r1 = dst_dir / f"{acc}_1.fastq.gz"
-            r2 = dst_dir / f"{acc}_2.fastq.gz"
-            segs[0].replace(r1)
-            segs[1].replace(r2)
-            shutil.rmtree(xdir, ignore_errors=True)
-            return [r1, r2], r1.stat().st_size + r2.stat().st_size
-        if layout != "PAIRED" and len(segs) >= 1:
-            se = dst_dir / f"{acc}.fastq.gz"
-            segs[0].replace(se)
-            shutil.rmtree(xdir, ignore_errors=True)
-            return [se], se.stat().st_size
-    shutil.rmtree(xdir, ignore_errors=True)
+    ena_urls_pre = [u.strip() for u in (fastq_ftp or "").split(";") if u.strip() and "sra-pub-run-odp" not in u]
+    has_orphan_third_file = layout == "PAIRED" and len(ena_urls_pre) >= 3
 
-    # 2. Fallback to ENA plain HTTP
-    urls = [u.strip() for u in (fastq_ftp or "").split(";") if u.strip() and "sra-pub-run-odp" not in u]
+    # 1. Try xsra dump from AWS S3 ODP when the run has strictly paired spots (no 3rd orphan FASTQ on ENA)
+    if not has_orphan_third_file:
+        xdir = dst_dir / f"_xsra_{acc}"
+        shutil.rmtree(xdir, ignore_errors=True)
+        xdir.mkdir(parents=True, exist_ok=True)
+        xres = subprocess.run(
+            ["xsra", "dump", "-s", "-t", "-c", "g", "-T", str(max(2, min(12, threads))), "-o", str(xdir), "-p", f"{acc}_", acc],
+            capture_output=True, text=True,
+        )
+        segs = sorted(p for p in xdir.glob(f"{acc}_*.fq.gz") if p.stat().st_size > 100) + sorted(
+            p for p in xdir.glob(f"{acc}_*.fastq.gz") if p.stat().st_size > 100
+        )
+        segs = list(dict.fromkeys(segs))
+        if xres.returncode == 0:
+            if layout == "PAIRED" and len(segs) == 2:
+                r1 = dst_dir / f"{acc}_1.fastq.gz"
+                r2 = dst_dir / f"{acc}_2.fastq.gz"
+                segs[0].replace(r1)
+                segs[1].replace(r2)
+                shutil.rmtree(xdir, ignore_errors=True)
+                return [r1, r2], r1.stat().st_size + r2.stat().st_size
+            if layout != "PAIRED" and len(segs) >= 1:
+                se = dst_dir / f"{acc}.fastq.gz"
+                segs[0].replace(se)
+                shutil.rmtree(xdir, ignore_errors=True)
+                return [se], se.stat().st_size
+        shutil.rmtree(xdir, ignore_errors=True)
+
+    # 2. Download strictly paired _1/_2 (or SE) FASTQs from ENA HTTP
+    urls = list(ena_urls_pre)
     if not urls:
-        # Query ENA filereport on the fly
         eurl = f"https://www.ebi.ac.uk/ena/portal/api/filereport?accession={acc}&result=read_run&format=tsv&fields=fastq_ftp"
         with urllib.request.urlopen(eurl, timeout=30) as r:
             rows = list(csv.DictReader(r.read().decode().splitlines(), delimiter="\t"))
         if rows and rows[0].get("fastq_ftp"):
             urls = [u.strip() for u in rows[0]["fastq_ftp"].split(";") if u.strip()]
     if layout == "PAIRED" and len(urls) >= 2:
-        urls = [u for u in urls if u.endswith(("_1.fastq.gz", "_2.fastq.gz"))] or urls[:2]
+        paired_only = sorted(u for u in urls if u.endswith(("_1.fastq.gz", "_2.fastq.gz")))
+        urls = paired_only if len(paired_only) == 2 else urls[:2]
+    has_aria2 = shutil.which("aria2c") is not None
     out_files: list[Path] = []
     tot_b = 0
     for idx, raw_u in enumerate(urls, 1):
@@ -367,14 +367,16 @@ def download_run_fastqs(acc: str, layout: str, fastq_ftp: str, dst_dir: Path, th
         ok = False
         for attempt in range(5):
             tmp.unlink(missing_ok=True)
-            rc = subprocess.run(
-                ["aria2c", "-x", "4", "-s", "4", "--retry-wait=3", "-m", "5", "-q", "-d", str(dst_dir), "-o", tmp.name, u],
-                capture_output=True, text=True,
-            ).returncode
+            rc = 1
+            if has_aria2:
+                rc = subprocess.run(
+                    ["aria2c", "-x", "4", "-s", "4", "--retry-wait=3", "-m", "5", "-q", "-d", str(dst_dir), "-o", tmp.name, u],
+                    capture_output=True, text=True,
+                ).returncode
             if rc != 0 or not tmp.is_file() or tmp.stat().st_size < 100:
                 tmp.unlink(missing_ok=True)
                 rc = subprocess.run(
-                    ["curl", "-fsSL", "--http1.1", "--retry", "5", "--retry-all-errors", "-o", str(tmp), u],
+                    ["curl", "-4", "-fsSL", "--http1.1", "--retry", "5", "--retry-all-errors", "-o", str(tmp), u],
                     capture_output=True, text=True,
                 ).returncode
             if rc == 0 and tmp.is_file() and tmp.stat().st_size > 100:

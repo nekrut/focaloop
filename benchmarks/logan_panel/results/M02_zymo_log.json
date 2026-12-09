@@ -1,0 +1,274 @@
+{
+ "cohort_id": "M02_zymo_log",
+ "provenance": {
+  "focaloop_commit": "77391611976596b3616f1711f1ae4f49b33dd7f5",
+  "focaloop_core_commit": "8408fe034ae8c73da5524cd24bc01ebfb73349de",
+  "container_image": "ghcr.io/nekrut/focaloop:0.5.4",
+  "container_digest": "sha256:b5491dfdbb2770f85164f34ed3c45ddeeeef8855e0c0d5952ced46b97fecc285",
+  "vm_flavor": "m3.2xl",
+  "vm_hostname": "focaloops-3",
+  "vcpus": 64,
+  "ram_gib": 245.8,
+  "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39",
+  "timestamp_utc": "2026-12-09T16:42:31Z",
+  "arm_metrics": {
+   "metaloop_logan": {
+    "download_wall_s": 2.637,
+    "compute_wall_s": 452.913,
+    "total_wall_s": 455.55,
+    "input_bytes": 200775955
+   },
+   "metaloop_reads": {
+    "download_wall_s": 73.207,
+    "compute_wall_s": 5368.536,
+    "total_wall_s": 5441.743,
+    "input_bytes": 6085590437
+   },
+   "independent_sylph_reads": {
+    "download_wall_s": 73.207,
+    "compute_wall_s": 82.864,
+    "total_wall_s": 156.07,
+    "input_bytes": 6085590437
+   },
+   "prototype_sylph_logan": {
+    "download_wall_s": 2.637,
+    "compute_wall_s": 323.918,
+    "total_wall_s": 326.555,
+    "input_bytes": 200775955
+   }
+  }
+ },
+ "n_samples": 1,
+ "concordance": {
+  "metaloop_logan_vs_metaloop_reads": {
+   "samples_compared": 1,
+   "species_jaccard_median": 0.5,
+   "metaloop_logan_precision_vs_metaloop_reads_median": 1.0,
+   "metaloop_logan_recall_of_metaloop_reads_median": 0.5,
+   "l1_error_pct_median": 188.01,
+   "bray_curtis_dissimilarity_median": 0.9401,
+   "spearman_r_median": 0.2732,
+   "lowest_metaloop_reads_pct_detected_median": 0.0534,
+   "recall_by_metaloop_reads_abundance_tier": {
+    "lt_0.1pct": {
+     "detected": 1,
+     "total": 3,
+     "recall": 0.3333
+    },
+    "0.1_to_0.5pct": {
+     "detected": 0,
+     "total": 0,
+     "recall": null
+    },
+    "0.5_to_2pct": {
+     "detected": 1,
+     "total": 1,
+     "recall": 1.0
+    },
+    "ge_2pct": {
+     "detected": 1,
+     "total": 2,
+     "recall": 0.5
+    }
+   }
+  },
+  "metaloop_logan_vs_sylph_reads": {
+   "samples_compared": 1,
+   "species_jaccard_median": 0.5,
+   "metaloop_logan_precision_vs_sylph_reads_median": 1.0,
+   "metaloop_logan_recall_of_sylph_reads_median": 0.5,
+   "l1_error_pct_median": 188.053,
+   "bray_curtis_dissimilarity_median": 0.9403,
+   "spearman_r_median": 0.2732,
+   "lowest_sylph_reads_pct_detected_median": 0.0539,
+   "recall_by_sylph_reads_abundance_tier": {
+    "lt_0.1pct": {
+     "detected": 1,
+     "total": 3,
+     "recall": 0.3333
+    },
+    "0.1_to_0.5pct": {
+     "detected": 0,
+     "total": 0,
+     "recall": null
+    },
+    "0.5_to_2pct": {
+     "detected": 1,
+     "total": 1,
+     "recall": 1.0
+    },
+    "ge_2pct": {
+     "detected": 1,
+     "total": 2,
+     "recall": 0.5
+    }
+   }
+  },
+  "metaloop_reads_vs_sylph_reads": {
+   "samples_compared": 1,
+   "species_jaccard_median": 1.0,
+   "metaloop_reads_precision_vs_sylph_reads_median": 1.0,
+   "metaloop_reads_recall_of_sylph_reads_median": 1.0,
+   "l1_error_pct_median": 0.045,
+   "bray_curtis_dissimilarity_median": 0.0002,
+   "spearman_r_median": 1.0,
+   "lowest_sylph_reads_pct_detected_median": 0.015,
+   "recall_by_sylph_reads_abundance_tier": {
+    "lt_0.1pct": {
+     "detected": 3,
+     "total": 3,
+     "recall": 1.0
+    },
+    "0.1_to_0.5pct": {
+     "detected": 0,
+     "total": 0,
+     "recall": null
+    },
+    "0.5_to_2pct": {
+     "detected": 1,
+     "total": 1,
+     "recall": 1.0
+    },
+    "ge_2pct": {
+     "detected": 2,
+     "total": 2,
+     "recall": 1.0
+    }
+   }
+  },
+  "sylph_logan_vs_sylph_reads": {
+   "samples_compared": 1,
+   "species_jaccard_median": 0.5,
+   "sylph_logan_precision_vs_sylph_reads_median": 1.0,
+   "sylph_logan_recall_of_sylph_reads_median": 0.5,
+   "l1_error_pct_median": 188.052,
+   "bray_curtis_dissimilarity_median": 0.9403,
+   "spearman_r_median": 0.2732,
+   "lowest_sylph_reads_pct_detected_median": 0.0539,
+   "recall_by_sylph_reads_abundance_tier": {
+    "lt_0.1pct": {
+     "detected": 1,
+     "total": 3,
+     "recall": 0.3333
+    },
+    "0.1_to_0.5pct": {
+     "detected": 0,
+     "total": 0,
+     "recall": null
+    },
+    "0.5_to_2pct": {
+     "detected": 1,
+     "total": 1,
+     "recall": 1.0
+    },
+    "ge_2pct": {
+     "detected": 1,
+     "total": 2,
+     "recall": 0.5
+    }
+   }
+  }
+ },
+ "mock_truth_evaluation": {
+  "metaloop_logan": {
+   "truth_species_count": 8,
+   "detected_species_count": 4,
+   "tp_species": 4,
+   "fp_species": 0,
+   "fn_species": 4,
+   "fp_mass_pct": 0,
+   "species_precision": 1.0,
+   "species_recall": 0.5,
+   "species_f1": 0.6667,
+   "genus_precision": 1.0,
+   "genus_recall": 0.5,
+   "genus_f1": 0.6667,
+   "l1_error_pct": 192.929,
+   "bray_curtis_dissimilarity": 0.9646,
+   "spearman_r_on_truth_taxa": 0.5073,
+   "lowest_true_copy_pct_detected": 0.058,
+   "lowest_true_gdna_pct_detected": 0.089,
+   "missed_truth_species": [
+    "enterococcus faecalis",
+    "lactobacillus fermentum",
+    "listeria monocytogenes",
+    "staphylococcus aureus"
+   ],
+   "false_positive_species_top10": []
+  },
+  "metaloop_reads": {
+   "truth_species_count": 8,
+   "detected_species_count": 6,
+   "tp_species": 6,
+   "fp_species": 0,
+   "fn_species": 2,
+   "fp_mass_pct": 0,
+   "species_precision": 1.0,
+   "species_recall": 0.75,
+   "species_f1": 0.8571,
+   "genus_precision": 1.0,
+   "genus_recall": 0.75,
+   "genus_f1": 0.8571,
+   "l1_error_pct": 4.937,
+   "bray_curtis_dissimilarity": 0.0247,
+   "spearman_r_on_truth_taxa": 0.994,
+   "lowest_true_copy_pct_detected": 0.015,
+   "lowest_true_gdna_pct_detected": 0.0089,
+   "missed_truth_species": [
+    "enterococcus faecalis",
+    "staphylococcus aureus"
+   ],
+   "false_positive_species_top10": []
+  },
+  "independent_sylph_reads": {
+   "truth_species_count": 8,
+   "detected_species_count": 6,
+   "tp_species": 6,
+   "fp_species": 0,
+   "fn_species": 2,
+   "fp_mass_pct": 0,
+   "species_precision": 1.0,
+   "species_recall": 0.75,
+   "species_f1": 0.8571,
+   "genus_precision": 1.0,
+   "genus_recall": 0.75,
+   "genus_f1": 0.8571,
+   "l1_error_pct": 4.894,
+   "bray_curtis_dissimilarity": 0.0245,
+   "spearman_r_on_truth_taxa": 0.994,
+   "lowest_true_copy_pct_detected": 0.015,
+   "lowest_true_gdna_pct_detected": 0.0089,
+   "missed_truth_species": [
+    "enterococcus faecalis",
+    "staphylococcus aureus"
+   ],
+   "false_positive_species_top10": []
+  },
+  "prototype_sylph_logan": {
+   "truth_species_count": 8,
+   "detected_species_count": 4,
+   "tp_species": 4,
+   "fp_species": 0,
+   "fn_species": 4,
+   "fp_mass_pct": 0,
+   "species_precision": 1.0,
+   "species_recall": 0.5,
+   "species_f1": 0.6667,
+   "genus_precision": 1.0,
+   "genus_recall": 0.5,
+   "genus_f1": 0.6667,
+   "l1_error_pct": 192.928,
+   "bray_curtis_dissimilarity": 0.9646,
+   "spearman_r_on_truth_taxa": 0.5073,
+   "lowest_true_copy_pct_detected": 0.058,
+   "lowest_true_gdna_pct_detected": 0.089,
+   "missed_truth_species": [
+    "enterococcus faecalis",
+    "lactobacillus fermentum",
+    "listeria monocytogenes",
+    "staphylococcus aureus"
+   ],
+   "false_positive_species_top10": []
+  }
+ }
+}
