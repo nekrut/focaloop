@@ -159,8 +159,16 @@ def norm_keys(vcf: Path, ref_fa: Path, fields: str) -> list[list[str]]:
     return [ln.split("\t") for ln in p2.stdout.splitlines() if ln.strip()]
 
 
-def simulate_mixture(rng, ref_codes, mut_codes, depth: float, af: float, out_prefix: Path) -> tuple[Path, Path, int]:
-    n_pairs = int(depth * len(ref_codes) / (2 * READ_LEN))
+def simulate_mixture(
+    rng,
+    ref_codes,
+    mut_codes,
+    depth: float,
+    af: float,
+    out_prefix: Path,
+    read_len: int = READ_LEN,
+) -> tuple[Path, Path, int]:
+    n_pairs = int(depth * len(ref_codes) / (2 * read_len))
     n_mut = int(rng.binomial(n_pairs, af))
     concat = np.concatenate([ref_codes, mut_codes])
     offs = np.array([0, len(ref_codes)], dtype=np.int64)
@@ -169,7 +177,8 @@ def simulate_mixture(rng, ref_codes, mut_codes, depth: float, af: float, out_pre
     rng.shuffle(tidx)
     r1, r2 = Path(f"{out_prefix}_1.fastq"), Path(f"{out_prefix}_2.fastq")
     w = L.ReadWriter(r1, r2)
-    L.simulate_pairs(rng, concat, offs, lens, tidx, w, read_len=READ_LEN, frag_mean=350.0, frag_sd=40.0, err=0.003)
+    frag_mean = max(350.0, 2.0 * float(read_len) + 60.0)
+    L.simulate_pairs(rng, concat, offs, lens, tidx, w, read_len=int(read_len), frag_mean=frag_mean, frag_sd=40.0, err=0.003)
     w.close()
     return r1, r2, n_pairs
 
@@ -244,6 +253,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=HERE / "results" / "logan_layer1_variation.json")
     ap.add_argument("--afs", type=float, nargs="+", default=[0.02, 0.05, 0.10, 0.20, 0.50, 1.0])
     ap.add_argument("--depths", type=float, nargs="+", default=[50, 200])
+    ap.add_argument("--read-lengths", type=int, nargs="+", default=[READ_LEN])
     ap.add_argument("--min-wsaf", type=float, default=0.01)
     ap.add_argument("--also-default-threshold", action="store_true", help="also call each mixture with the default --min-wsaf")
     ap.add_argument("--threads", type=int, default=2)
@@ -263,38 +273,38 @@ def main() -> None:
     ref_codes, mut_codes = L.encode(ref, rng), L.encode(mut, rng)
     recs = []
     thresholds = [args.min_wsaf] + ([None] if args.also_default_threshold else [])
-    for depth in args.depths:
-        for af in args.afs:
-            tag = f"d{int(depth)}_af{af}"
-            d = args.work / tag
-            shutil.rmtree(d, ignore_errors=True)
-            d.mkdir()
-            r1, r2, n_pairs = simulate_mixture(rng, ref_codes, mut_codes, depth, af, d / "mix")
-            ust = L.build_logan_unitigs([r1, r2], d / "mix.unitigs.fa", "SYNV", threads=args.threads)
-            rec = {"depth": depth, "af": af, "n_pairs": n_pairs, "unitigs": ust,
-                   "fastq_bytes": r1.stat().st_size + r2.stat().st_size, "routes": {}}
-            for thr in thresholds:
-                tname = "default" if thr is None else f"min_wsaf_{thr}"
-                for mode, inputs in (("logan", [d / "mix.unitigs.fa"]), ("raw", [r1, r2])):
-                    info = call(mode, "mix", inputs, ref_fa, d / f"{mode}_{tname}", args.threads, thr)
-                    if info["ok"]:
-                        try:
-                            info.update(score(d / f"{mode}_{tname}" / "calls.vcf", ref_fa, truth_vcf, af))
-                        except Exception as exc:  # keep going so one bad cell does not lose the grid
-                            info.update({"ok": False, "error": f"scoring failed: {exc}"})
-                    rec["routes"][f"{mode}|{tname}"] = info
-                    print(f"{tag} {mode} {tname}: "
-                          + (f"recall {info.get('recall', float('nan')):.3f} precision {info.get('precision', float('nan')):.3f}"
-                             if info["ok"] else f"FAILED {info.get('error', '')[-200:]}"), flush=True)
-            r1.unlink()
-            r2.unlink()
-            recs.append(rec)
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(json.dumps({
-                "description": "Layer 1 synthetic Logan vs raw, haploid variant calling",
-                "segment_bp": len(ref), "read_len": READ_LEN,
-                "truth": {c: sum(v["class"] == c for v in variants) for c in sorted({v["class"] for v in variants})},
-                "cells": recs}, indent=1) + "\n")
+    for rl in args.read_lengths:
+        for depth in args.depths:
+            for af in args.afs:
+                tag = f"rl{int(rl)}_d{int(depth)}_af{af}"
+                d = args.work / tag
+                shutil.rmtree(d, ignore_errors=True)
+                d.mkdir()
+                r1, r2, n_pairs = simulate_mixture(rng, ref_codes, mut_codes, depth, af, d / "mix", read_len=int(rl))
+                ust = L.build_logan_unitigs([r1, r2], d / "mix.unitigs.fa", "SYNV", threads=args.threads)
+                rec = {"read_len": int(rl), "depth": depth, "af": af, "n_pairs": n_pairs, "unitigs": ust,
+                       "fastq_bytes": r1.stat().st_size + r2.stat().st_size, "routes": {}}
+                for thr in thresholds:
+                    tname = "default" if thr is None else f"min_wsaf_{thr}"
+                    for mode, inputs in (("logan", [d / "mix.unitigs.fa"]), ("raw", [r1, r2])):
+                        info = call(mode, "mix", inputs, ref_fa, d / f"{mode}_{tname}", args.threads, thr)
+                        if info["ok"]:
+                            try:
+                                info.update(score(d / f"{mode}_{tname}" / "calls.vcf", ref_fa, truth_vcf, af))
+                            except Exception as exc:  # keep going so one bad cell does not lose the grid
+                                info.update({"ok": False, "error": f"scoring failed: {exc}"})
+                        rec["routes"][f"{mode}|{tname}"] = info
+                        print(f"{tag} {mode} {tname}: "
+                              + (f"recall {info.get('recall', float('nan')):.3f} precision {info.get('precision', float('nan')):.3f}"
+                                 if info["ok"] else f"FAILED {info.get('error', '')[-200:]}"), flush=True)
+                shutil.rmtree(d, ignore_errors=True)
+                recs.append(rec)
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_text(json.dumps({
+                    "description": "Layer 1 synthetic Logan vs raw, haploid variant calling",
+                    "segment_bp": len(ref), "read_lengths": [int(x) for x in args.read_lengths],
+                    "truth": {c: sum(v["class"] == c for v in variants) for c in sorted({v["class"] for v in variants})},
+                    "cells": recs}, indent=1) + "\n")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,7 @@
+accession	condition	sample_id
+SRR11517741	infected	Series6_infected_1
+SRR11517742	infected	Series6_infected_2
+SRR11517743	infected	Series6_infected_3
+SRR11517680	mock	Series6_mock_1
+SRR11517681	mock	Series6_mock_2
+SRR11517682	mock	Series6_mock_3

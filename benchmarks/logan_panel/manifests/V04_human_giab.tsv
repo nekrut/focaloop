@@ -1,0 +1,2 @@
+sample_id	run_accession	species_or_group	ref_id	read_count	base_count	fastq_ftp	fastq_bytes	library_layout
+HG002_NA24385	SRR12898349	Homo_sapiens_GIAB_HG002	GRCh38_no_alt_chr20_22	304736647	92030467394			PAIRED

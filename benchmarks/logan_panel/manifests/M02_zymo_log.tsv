@@ -1,0 +1,2 @@
+sample_id	group	run_or_url	run_accession	read_count	base_count	fastq_ftp	fastq_bytes	library_layout
+ERR2935805	zymo_log	ERR2935805	ERR2935805	47832553	9662175706	ftp.sra.ebi.ac.uk/vol1/fastq/ERR293/005/ERR2935805/ERR2935805_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR293/005/ERR2935805/ERR2935805_2.fastq.gz		PAIRED

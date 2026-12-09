@@ -1,0 +1,6 @@
+sample_id	group	run_or_url	run_accession	read_count	base_count	fastq_ftp	fastq_bytes	library_layout
+ERR599037	tara_oceans	ERR599037	ERR599037	97469834	18990379825	ftp.sra.ebi.ac.uk/vol1/fastq/ERR599/ERR599037/ERR599037_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR599/ERR599037/ERR599037_2.fastq.gz	8389154574;8492146593	PAIRED
+ERR599146	tara_oceans	ERR599146	ERR599146	97905348	19230818886	ftp.sra.ebi.ac.uk/vol1/fastq/ERR599/ERR599146/ERR599146_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR599/ERR599146/ERR599146_2.fastq.gz	8690353760;8737935442	PAIRED
+ERR599005	tara_oceans	ERR599005	ERR599005	99201488	19407602934	ftp.sra.ebi.ac.uk/vol1/fastq/ERR599/ERR599005/ERR599005_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR599/ERR599005/ERR599005_2.fastq.gz	8808415604;8886208825	PAIRED
+ERR599165	tara_oceans	ERR599165	ERR599165	88675089	16861258758	ftp.sra.ebi.ac.uk/vol1/fastq/ERR599/ERR599165/ERR599165_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR599/ERR599165/ERR599165_2.fastq.gz	7665115422;7755631435	PAIRED
+ERR599079	tara_oceans	ERR599079	ERR599079	87774440	17316759463	ftp.sra.ebi.ac.uk/vol1/fastq/ERR599/ERR599079/ERR599079_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR599/ERR599079/ERR599079_2.fastq.gz	7770774337;7794215460	PAIRED

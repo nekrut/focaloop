@@ -1,0 +1,21 @@
+sample_id	run_accession	species_or_group	ref_id	read_count	base_count	fastq_ftp	fastq_bytes	library_layout	mean_depth_est
+PN0185-C	ERR527443	Papua New Guinea	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR527/ERR527443/ERR527443_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR527/ERR527443/ERR527443_2.fastq.gz	277612940	PAIRED	12.05
+QP0116-C	ERR562887	Cameroon	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR562/ERR562887/ERR562887_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR562/ERR562887/ERR562887_2.fastq.gz	2612827938	PAIRED	27.71
+PH0900-C	ERR216557	Cambodia	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR216/ERR216557/ERR216557_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR216/ERR216557/ERR216557_2.fastq.gz	1115900333	PAIRED	51.34
+PW0006-C	ERR042230	Colombia	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR042/ERR042230/ERR042230_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR042/ERR042230/ERR042230_2.fastq.gz	946199318	PAIRED	57.79
+PH0358-C	ERR039208	Cambodia	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR039/ERR039208/ERR039208_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR039/ERR039208/ERR039208_2.fastq.gz	1292007188	PAIRED	70.84
+QV0040-C	ERR912921	Senegal	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR912/ERR912921/ERR912921_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR912/ERR912921/ERR912921_2.fastq.gz	1408184511	PAIRED	101.22
+PN0190-C	ERR527470	Papua New Guinea	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR527/ERR527470/ERR527470_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR527/ERR527470/ERR527470_2.fastq.gz	1952775910	PAIRED	117.33
+PF0729-C	ERR450052	Ghana	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR450/ERR450052/ERR450052_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR450/ERR450052/ERR450052_2.fastq.gz	2002447076	PAIRED	123.50
+SPT26294	ERR2496618	Colombia	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR249/008/ERR2496618/ERR2496618_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR249/008/ERR2496618/ERR2496618_2.fastq.gz	1213534002	PAIRED	126.83
+PA0409-C	ERR1106538	Gambia	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR110/008/ERR1106538/ERR1106538_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR110/008/ERR1106538/ERR1106538_2.fastq.gz	1889495510	PAIRED	132.41
+RCN02154	ERR2498431	Bangladesh	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR249/001/ERR2498431/ERR2498431_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR249/001/ERR2498431/ERR2498431_2.fastq.gz	1519145875	PAIRED	140.00
+PD1224-C	ERR689310	Thailand	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR689/ERR689310/ERR689310_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR689/ERR689310/ERR689310_2.fastq.gz	2109580969	PAIRED	147.95
+RCN26612	ERR7221037	Laos	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR722/007/ERR7221037/ERR7221037_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR722/007/ERR7221037/ERR7221037_2.fastq.gz	2126787871	PAIRED	161.33
+RCN22864	ERR4594295	Cambodia	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR459/005/ERR4594295/ERR4594295_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR459/005/ERR4594295/ERR4594295_2.fastq.gz	2139640239	PAIRED	174.58
+SPT43857	ERR4244170	Ghana	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR424/000/ERR4244170/ERR4244170_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR424/000/ERR4244170/ERR4244170_2.fastq.gz	1889769438	PAIRED	178.82
+RCN18736	ERR4020887	Vietnam	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR402/007/ERR4020887/ERR4020887_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR402/007/ERR4020887/ERR4020887_2.fastq.gz	1988307929	PAIRED	184.45
+RCN18504	ERR3972579	Vietnam	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR397/009/ERR3972579/ERR3972579_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR397/009/ERR3972579/ERR3972579_2.fastq.gz	2015933495	PAIRED	194.96
+RCN12811	ERR3675219	Vietnam	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR367/009/ERR3675219/ERR3675219_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR367/009/ERR3675219/ERR3675219_2.fastq.gz	2175719656	PAIRED	210.00
+RCN24991	ERR4634369	Vietnam	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR463/009/ERR4634369/ERR4634369_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR463/009/ERR4634369/ERR4634369_2.fastq.gz	2105511083	PAIRED	218.44
+RCN09788	ERR3448542	Myanmar	Pf3D7_v54			ftp.sra.ebi.ac.uk/vol1/fastq/ERR344/002/ERR3448542/ERR3448542_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/ERR344/002/ERR3448542/ERR3448542_2.fastq.gz	2652633203	PAIRED	260.25

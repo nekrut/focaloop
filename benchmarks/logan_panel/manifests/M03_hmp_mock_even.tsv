@@ -1,0 +1,2 @@
+sample_id	group	run_or_url	run_accession	read_count	base_count	fastq_ftp	fastq_bytes	library_layout
+SRR172902	hmp_even	SRR172902	SRR172902	6562065	492154875	ftp.sra.ebi.ac.uk/vol1/fastq/SRR172/SRR172902/SRR172902.fastq.gz	159843122	SINGLE

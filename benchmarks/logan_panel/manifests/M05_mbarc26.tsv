@@ -1,0 +1,2 @@
+sample_id	group	run_or_url	run_accession	read_count	base_count	fastq_ftp	fastq_bytes	library_layout
+SRR3656745	mbarc26	SRR3656745	SRR3656745	173981994	51916227010	ftp.sra.ebi.ac.uk/vol1/fastq/SRR365/005/SRR3656745/SRR3656745_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/SRR365/005/SRR3656745/SRR3656745_2.fastq.gz		PAIRED
