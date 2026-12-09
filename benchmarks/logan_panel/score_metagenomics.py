@@ -33,6 +33,7 @@ SPECIES_SYNONYMS: dict[str, str] = {
     "bacillus spizizenii": "bacillus subtilis",
     "bacillus intestinalis": "bacillus subtilis",
     "schaalia odontolytica": "actinomyces odontolyticus",
+    "pauljensenia odontolytica": "actinomyces odontolyticus",
     "phocaeicola vulgatus": "bacteroides vulgatus",
     "cutibacterium acnes": "propionibacterium acnes",
     "cereibacter sphaeroides": "rhodobacter sphaeroides",
@@ -52,6 +53,7 @@ SPECIES_SYNONYMS: dict[str, str] = {
 GENUS_SYNONYMS: dict[str, str] = {
     "limosilactobacillus": "lactobacillus",
     "schaalia": "actinomyces",
+    "pauljensenia": "actinomyces",
     "phocaeicola": "bacteroides",
     "cutibacterium": "propionibacterium",
     "cereibacter": "rhodobacter",

@@ -470,25 +470,39 @@ def run_expression_cohort(cohort_id: str, work: Path, shared: Path, out_json: Pa
         eff_cov_cols = [t.strip() for t in eff_design.lstrip("~").split("+") if t.strip() and t.strip() != "condition"]
         eff_cov_flags = ["--covariates", ",".join(eff_cov_cols)] if eff_cov_cols else []
 
+        def _recover_cli_wall_s(log_p: Path) -> float:
+            if log_p.is_file():
+                txt = log_p.read_text(encoding="utf-8", errors="replace")
+                m_w = re.findall(r"\bwall=([0-9.]+)s", txt)
+                if m_w:
+                    return round(float(m_w[-1]), 3)
+            return 0.0
+
         # Arm 1: Logan
         lg_dir = r_root / "logan"
-        lg_cmd = [
-            sys.executable, "-m", "focaloop.cli", "expressionloop",
-            "--manifest", str(m_path),
-            "--ref-fasta", str(ref_fa), "--ref-gtf", str(ref_gff),
-            *extra_ref_flags,
-            "--design", eff_design, "--contrast", eff_contrast,
-            *eff_cov_flags,
-            "--logan-mode", "logan_only",
-            "--threads", str(threads),
-            "--state-dir", str(lg_dir / "state"),
-            "--out-de", str(lg_dir / "de.tsv"),
-            "--out-report", str(lg_dir / "report.html"),
-        ]
-        print(f"[{cohort_id}] Running Arm 1 (logan)...", flush=True)
-        t_lg = _run_timed_cli(lg_cmd, lg_dir / "run.log")
-        t_lg.update(_extract_expr_state_telemetry(lg_dir / "state"))
-        arm_tel["logan"] = t_lg
+        if (lg_dir / "de.tsv").is_file() and (lg_dir / "state").is_dir():
+            print(f"[{cohort_id}] Reusing completed Arm 1 (logan) checkpoint...", flush=True)
+            t_lg = {"wall_s": _recover_cli_wall_s(lg_dir / "run.log"), "peak_rss_mib": None, "reused_checkpoint": True}
+            t_lg.update(_extract_expr_state_telemetry(lg_dir / "state"))
+            arm_tel["logan"] = t_lg
+        else:
+            lg_cmd = [
+                sys.executable, "-m", "focaloop.cli", "expressionloop",
+                "--manifest", str(m_path),
+                "--ref-fasta", str(ref_fa), "--ref-gtf", str(ref_gff),
+                *extra_ref_flags,
+                "--design", eff_design, "--contrast", eff_contrast,
+                *eff_cov_flags,
+                "--logan-mode", "logan_only",
+                "--threads", str(threads),
+                "--state-dir", str(lg_dir / "state"),
+                "--out-de", str(lg_dir / "de.tsv"),
+                "--out-report", str(lg_dir / "report.html"),
+            ]
+            print(f"[{cohort_id}] Running Arm 1 (logan)...", flush=True)
+            t_lg = _run_timed_cli(lg_cmd, lg_dir / "run.log")
+            t_lg.update(_extract_expr_state_telemetry(lg_dir / "state"))
+            arm_tel["logan"] = t_lg
 
         # Stage all FASTQs once in parallel into local RAM scratch (/scratch) for Arm 2 (raw_full) + Arm 3 (salmon_deseq2)
         mdf = pd.read_csv(m_path, sep="\t", dtype=str).fillna("")
@@ -534,49 +548,69 @@ def run_expression_cohort(cohort_id: str, work: Path, shared: Path, out_json: Pa
         try:
             # Arm 2: Reads full (--max-byte-fraction 1.0 --no-adaptive-stop --no-zoom, Task T6)
             rw_dir = r_root / "raw_full"
-            rw_cmd = [
-                sys.executable, "-m", "focaloop.cli", "expressionloop",
-                "--manifest", str(staged_m_path), "--allow-local-manifest-paths",
-                "--ref-fasta", str(ref_fa), "--ref-gtf", str(ref_gff),
-                *extra_ref_flags,
-                "--design", eff_design, "--contrast", eff_contrast,
-                *eff_cov_flags,
-                "--logan-mode", "off", "--no-adaptive-stop", "--no-zoom", "--max-byte-fraction", "1.0",
-                "--threads", str(threads),
-                "--state-dir", str(rw_dir / "state"),
-                "--out-de", str(rw_dir / "de.tsv"),
-                "--out-report", str(rw_dir / "report.html"),
-            ]
-            print(f"[{cohort_id}] Running Arm 2 (raw_full, max_byte_fraction=1.0)...", flush=True)
-            t_rw = _run_timed_cli(rw_cmd, rw_dir / "run.log")
-            t_rw["compute_wall_s"] = t_rw["wall_s"]
-            t_rw["shared_fastq_download_wall_s"] = round(shared_fq_dl_s, 3)
-            t_rw["wall_s"] = round(float(t_rw["compute_wall_s"]) + shared_fq_dl_s, 3)
-            t_rw.update(_extract_expr_state_telemetry(rw_dir / "state"))
-            arm_tel["raw_full"] = t_rw
-
-            # Optional Adaptive Stop + Matched Fixed Subsample (P2 Todo 13 on E12 & E01, deterministic local_bytes prefix ablation)
-            if run_adaptive:
-                ad_dir = r_root / "raw_default"
-                ad_cmd = [
+            if (rw_dir / "de.tsv").is_file() and (rw_dir / "state").is_dir():
+                print(f"[{cohort_id}] Reusing completed Arm 2 (raw_full) checkpoint...", flush=True)
+                cw_s = _recover_cli_wall_s(rw_dir / "run.log")
+                t_rw = {
+                    "compute_wall_s": cw_s,
+                    "shared_fastq_download_wall_s": round(shared_fq_dl_s, 3),
+                    "wall_s": round(cw_s + shared_fq_dl_s, 3),
+                    "peak_rss_mib": None,
+                    "reused_checkpoint": True,
+                }
+                t_rw.update(_extract_expr_state_telemetry(rw_dir / "state"))
+                arm_tel["raw_full"] = t_rw
+            else:
+                rw_cmd = [
                     sys.executable, "-m", "focaloop.cli", "expressionloop",
                     "--manifest", str(staged_m_path), "--allow-local-manifest-paths",
                     "--ref-fasta", str(ref_fa), "--ref-gtf", str(ref_gff),
                     *extra_ref_flags,
-                    "--design", spec["design"], "--contrast", spec["contrast"],
-                    *cov_flags,
-                    "--logan-mode", "off",
+                    "--design", eff_design, "--contrast", eff_contrast,
+                    *eff_cov_flags,
+                    "--logan-mode", "off", "--no-adaptive-stop", "--no-zoom", "--max-byte-fraction", "1.0",
                     "--threads", str(threads),
-                    "--state-dir", str(ad_dir / "state"),
-                    "--out-de", str(ad_dir / "de.tsv"),
-                    "--out-report", str(ad_dir / "report.html"),
+                    "--state-dir", str(rw_dir / "state"),
+                    "--out-de", str(rw_dir / "de.tsv"),
+                    "--out-report", str(rw_dir / "report.html"),
                 ]
-                print(f"[{cohort_id}] Running optional raw_default (adaptive_stop=True)...", flush=True)
-                t_ad = _run_timed_cli(ad_cmd, ad_dir / "run.log")
-                t_ad["compute_wall_s"] = t_ad["wall_s"]
-                t_ad["shared_fastq_download_wall_s"] = round(round(shared_fq_dl_s, 3), 3)
-                t_ad.update(_extract_expr_state_telemetry(ad_dir / "state"))
-                arm_tel["raw_default"] = t_ad
+                print(f"[{cohort_id}] Running Arm 2 (raw_full, max_byte_fraction=1.0)...", flush=True)
+                t_rw = _run_timed_cli(rw_cmd, rw_dir / "run.log")
+                t_rw["compute_wall_s"] = t_rw["wall_s"]
+                t_rw["shared_fastq_download_wall_s"] = round(shared_fq_dl_s, 3)
+                t_rw["wall_s"] = round(float(t_rw["compute_wall_s"]) + shared_fq_dl_s, 3)
+                t_rw.update(_extract_expr_state_telemetry(rw_dir / "state"))
+                arm_tel["raw_full"] = t_rw
+
+            # Optional Adaptive Stop + Matched Fixed Subsample (P2 Todo 13 on E12 & E01, deterministic local_bytes prefix ablation)
+            if run_adaptive:
+                ad_dir = r_root / "raw_default"
+                if (ad_dir / "de.tsv").is_file() and (ad_dir / "state").is_dir():
+                    print(f"[{cohort_id}] Reusing completed raw_default checkpoint...", flush=True)
+                    cw_ad = _recover_cli_wall_s(ad_dir / "run.log")
+                    t_ad = {"wall_s": cw_ad, "compute_wall_s": cw_ad, "shared_fastq_download_wall_s": round(shared_fq_dl_s, 3), "reused_checkpoint": True}
+                    t_ad.update(_extract_expr_state_telemetry(ad_dir / "state"))
+                    arm_tel["raw_default"] = t_ad
+                else:
+                    ad_cmd = [
+                        sys.executable, "-m", "focaloop.cli", "expressionloop",
+                        "--manifest", str(staged_m_path), "--allow-local-manifest-paths",
+                        "--ref-fasta", str(ref_fa), "--ref-gtf", str(ref_gff),
+                        *extra_ref_flags,
+                        "--design", spec["design"], "--contrast", spec["contrast"],
+                        *cov_flags,
+                        "--logan-mode", "off",
+                        "--threads", str(threads),
+                        "--state-dir", str(ad_dir / "state"),
+                        "--out-de", str(ad_dir / "de.tsv"),
+                        "--out-report", str(ad_dir / "report.html"),
+                    ]
+                    print(f"[{cohort_id}] Running optional raw_default (adaptive_stop=True)...", flush=True)
+                    t_ad = _run_timed_cli(ad_cmd, ad_dir / "run.log")
+                    t_ad["compute_wall_s"] = t_ad["wall_s"]
+                    t_ad["shared_fastq_download_wall_s"] = round(shared_fq_dl_s, 3)
+                    t_ad.update(_extract_expr_state_telemetry(ad_dir / "state"))
+                    arm_tel["raw_default"] = t_ad
 
                 pct_s = float(t_ad.get("pct_archive_streamed") or 100.0) / 100.0
                 if 0.05 <= pct_s < 0.95:
@@ -646,11 +680,12 @@ def run_expression_cohort(cohort_id: str, work: Path, shared: Path, out_json: Pa
                 work_dir=r_root / "tmp_salmon",
                 median_read_len=med_rl,
                 threads=threads,
+                download_wall_s=round(shared_fq_dl_s, 3),
+                fastq_bytes=int(shared_fq_bytes),
                 existing_catalog_dir=existing_cat if not spec.get("with_ercc92") else None,
             )
-            t_sal["compute_wall_s"] = t_sal["wall_s"]
             t_sal["shared_fastq_download_wall_s"] = round(shared_fq_dl_s, 3)
-            t_sal["wall_s"] = round(float(t_sal["compute_wall_s"]) + shared_fq_dl_s, 3)
+            t_sal["wall_s"] = round(float(t_sal.get("total_wall_s", float(t_sal.get("compute_wall_s", 0.0)) + shared_fq_dl_s)), 3)
             t_sal["fastq_bytes"] = int(shared_fq_bytes)
             arm_tel["salmon_deseq2"] = t_sal
         finally:
@@ -1780,13 +1815,15 @@ def main() -> None:
     ap.add_argument("--threads", type=int, default=32)
     ap.add_argument("--vm-flavor", default="m3.2xl")
     ap.add_argument("--keep-work", action="store_true")
+    ap.add_argument("--resume-work", action="store_true", help="reuse completed arm subdirectories if already present in work-root")
     args = ap.parse_args()
 
     cid = args.cohort.strip()
     out_json = args.out or (REPO / "benchmarks" / "logan_panel" / "results" / f"{cid}.json")
     out_json.parent.mkdir(parents=True, exist_ok=True)
     c_work = args.work_root / cid
-    shutil.rmtree(c_work, ignore_errors=True)
+    if not args.resume_work:
+        shutil.rmtree(c_work, ignore_errors=True)
     c_work.mkdir(parents=True, exist_ok=True)
     os.environ["TMPDIR"] = str(c_work / "tmp")
     (c_work / "tmp").mkdir(parents=True, exist_ok=True)
