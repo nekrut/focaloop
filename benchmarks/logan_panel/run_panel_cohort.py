@@ -300,8 +300,123 @@ def download_logan_unitig(acc: str, dst_zst: Path) -> int:
     raise RuntimeError(f"Failed downloading Logan unitigs for {acc} from {url}")
 
 
+import threading
+
+_SPLIT_BIN_LOCK = threading.Lock()
+_XSRA_PAIR_SPLIT_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef struct {
+    char *hdr, *seq, *qual;
+    size_t hcap, scap, qcap;
+    size_t hlen, slen, qlen;
+    size_t stem_len;
+} rec_t;
+
+static int read_rec(FILE *in, rec_t *r, char **plus, size_t *pcap) {
+    ssize_t nh = getline(&r->hdr, &r->hcap, in);
+    if (nh <= 0) return 0;
+    ssize_t ns = getline(&r->seq, &r->scap, in);
+    ssize_t np = getline(plus, pcap, in);
+    ssize_t nq = getline(&r->qual, &r->qcap, in);
+    if (ns <= 0 || np <= 0 || nq <= 0 || r->hdr[0] != '@') return -1;
+    while (nh > 0 && (r->hdr[nh - 1] == '\n' || r->hdr[nh - 1] == '\r')) r->hdr[--nh] = '\0';
+    while (ns > 0 && (r->seq[ns - 1] == '\n' || r->seq[ns - 1] == '\r')) r->seq[--ns] = '\0';
+    while (nq > 0 && (r->qual[nq - 1] == '\n' || r->qual[nq - 1] == '\r')) r->qual[--nq] = '\0';
+    r->hlen = (size_t)nh;
+    r->slen = (size_t)ns;
+    r->qlen = (size_t)nq;
+    size_t tok = 0;
+    while (tok < r->hlen && r->hdr[tok] != ' ' && r->hdr[tok] != '\t') tok++;
+    if (tok > 3 && (r->hdr[tok - 2] == '.' || r->hdr[tok - 2] == '/') &&
+        (r->hdr[tok - 1] == '0' || r->hdr[tok - 1] == '1' || r->hdr[tok - 1] == '2')) {
+        r->stem_len = tok - 2;
+    } else {
+        r->stem_len = tok;
+    }
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) return 2;
+    int fd1 = atoi(argv[1]);
+    int fd2 = atoi(argv[2]);
+    FILE *out1 = fdopen(fd1, "wb");
+    FILE *out2 = fdopen(fd2, "wb");
+    if (!out1 || !out2) return 2;
+    static char buf_in[1 << 20], buf1[1 << 20], buf2[1 << 20];
+    setvbuf(stdin, buf_in, _IOFBF, sizeof(buf_in));
+    setvbuf(out1, buf1, _IOFBF, sizeof(buf1));
+    setvbuf(out2, buf2, _IOFBF, sizeof(buf2));
+
+    rec_t prev = {0}, cur = {0};
+    char *plus = NULL;
+    size_t pcap = 0;
+    int has_prev = 0;
+    unsigned long long pairs = 0;
+
+    for (;;) {
+        int st = read_rec(stdin, &cur, &plus, &pcap);
+        if (st == 0) break;
+        if (st < 0) { fclose(out1); fclose(out2); return 3; }
+        if (has_prev && prev.stem_len == cur.stem_len &&
+            memcmp(prev.hdr, cur.hdr, prev.stem_len) == 0 &&
+            prev.slen > 0 && cur.slen > 0 &&
+            prev.slen == prev.qlen && cur.slen == cur.qlen) {
+            fwrite(prev.hdr, 1, prev.stem_len, out1);
+            fputs("/1\n", out1);
+            fwrite(prev.seq, 1, prev.slen, out1);
+            fputs("\n+\n", out1);
+            fwrite(prev.qual, 1, prev.qlen, out1);
+            fputc('\n', out1);
+
+            fwrite(cur.hdr, 1, cur.stem_len, out2);
+            fputs("/2\n", out2);
+            fwrite(cur.seq, 1, cur.slen, out2);
+            fputs("\n+\n", out2);
+            fwrite(cur.qual, 1, cur.qlen, out2);
+            fputc('\n', out2);
+
+            pairs++;
+            has_prev = 0;
+        } else {
+            rec_t tmp = prev;
+            prev = cur;
+            cur = tmp;
+            has_prev = 1;
+        }
+    }
+    free(plus);
+    if (fflush(out1) != 0 || fflush(out2) != 0) return 4;
+    fclose(out1);
+    fclose(out2);
+    return pairs > 0 ? 0 : 5;
+}
+"""
+
+
+def _ensure_xsra_pair_splitter() -> Path:
+    bin_p = Path("/tmp") / f"focaloop_xsra_pair_split_{os.getuid()}"
+    if bin_p.is_file() and os.access(bin_p, os.X_OK):
+        return bin_p
+    with _SPLIT_BIN_LOCK:
+        if bin_p.is_file() and os.access(bin_p, os.X_OK):
+            return bin_p
+        c_src = bin_p.with_suffix(".c")
+        tmp_b = bin_p.with_suffix(".tmp")
+        c_src.write_text(_XSRA_PAIR_SPLIT_C, encoding="utf-8")
+        cc = shutil.which("gcc") or shutil.which("cc") or "gcc"
+        subprocess.run([cc, "-O3", str(c_src), "-o", str(tmp_b)], check=True)
+        os.chmod(tmp_b, 0o755)
+        tmp_b.replace(bin_p)
+        return bin_p
+
+
 def download_run_fastqs(acc: str, layout: str, fastq_ftp: str, dst_dir: Path, threads: int = 8) -> tuple[list[Path], int]:
-    """Download or dump FASTQ(.gz) for one INSDC run via xsra (AWS ODP) with ENA HTTP fallback."""
+    """Download or dump lockstep-paired FASTQ(.gz) for one INSDC run via xsra interleaved splitter with ENA HTTP fallback."""
     dst_dir.mkdir(parents=True, exist_ok=True)
     if layout == "PAIRED":
         r1 = dst_dir / f"{acc}_1.fastq.gz"
@@ -313,38 +428,67 @@ def download_run_fastqs(acc: str, layout: str, fastq_ftp: str, dst_dir: Path, th
         if se.is_file() and se.stat().st_size > 100:
             return [se], se.stat().st_size
 
-    ena_urls_pre = [u.strip() for u in (fastq_ftp or "").split(";") if u.strip() and "sra-pub-run-odp" not in u]
-    has_orphan_third_file = layout == "PAIRED" and len(ena_urls_pre) >= 3
-
-    # 1. Try xsra dump from AWS S3 ODP when the run has strictly paired spots (no 3rd orphan FASTQ on ENA)
-    if not has_orphan_third_file:
-        xdir = dst_dir / f"_xsra_{acc}"
-        shutil.rmtree(xdir, ignore_errors=True)
-        xdir.mkdir(parents=True, exist_ok=True)
+    # 1. Try xsra dump from AWS S3 ODP:
+    #    For PAIRED runs, never use 'xsra dump -s -T >1' (which races R1/R2 block flushes across threads).
+    #    Instead stream interleaved stdout ('xsra dump -P https -t -T N') into our C lockstep pair splitter + bgzip.
+    xdir = dst_dir / f"_xsra_{acc}"
+    shutil.rmtree(xdir, ignore_errors=True)
+    xdir.mkdir(parents=True, exist_ok=True)
+    bgzip_bin = shutil.which("bgzip")
+    if layout == "PAIRED":
+        try:
+            split_bin = _ensure_xsra_pair_splitter()
+            r1_tmp = xdir / f"{acc}_1.fastq.gz.tmp"
+            r2_tmp = xdir / f"{acc}_2.fastq.gz.tmp"
+            bgz_t = str(max(1, min(4, threads // 2)))
+            enc1_cmd = [bgzip_bin, "-c", "-l", "3", "-@", bgz_t] if bgzip_bin else ["gzip", "-1", "-c"]
+            enc2_cmd = [bgzip_bin, "-c", "-l", "3", "-@", bgz_t] if bgzip_bin else ["gzip", "-1", "-c"]
+            with open(r1_tmp, "wb") as f_o1, open(r2_tmp, "wb") as f_o2:
+                p_xsra = subprocess.Popen(
+                    ["xsra", "dump", "-P", "https", "-t", "-T", str(max(2, min(12, threads))), acc],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                )
+                p_enc1 = subprocess.Popen(enc1_cmd, stdin=subprocess.PIPE, stdout=f_o1, stderr=subprocess.DEVNULL)
+                p_enc2 = subprocess.Popen(enc2_cmd, stdin=subprocess.PIPE, stdout=f_o2, stderr=subprocess.DEVNULL)
+                assert p_xsra.stdout is not None and p_enc1.stdin is not None and p_enc2.stdin is not None
+                fd1, fd2 = p_enc1.stdin.fileno(), p_enc2.stdin.fileno()
+                p_spl = subprocess.Popen(
+                    [str(split_bin), str(fd1), str(fd2)],
+                    stdin=p_xsra.stdout, stderr=subprocess.DEVNULL, pass_fds=(fd1, fd2),
+                )
+                p_xsra.stdout.close()
+                p_enc1.stdin.close()
+                p_enc2.stdin.close()
+                rc_spl = p_spl.wait()
+                rc_xsra = p_xsra.wait()
+                rc_e1 = p_enc1.wait()
+                rc_e2 = p_enc2.wait()
+            if rc_xsra == 0 and rc_spl == 0 and rc_e1 == 0 and rc_e2 == 0 and r1_tmp.stat().st_size > 100 and r2_tmp.stat().st_size > 100:
+                r1 = dst_dir / f"{acc}_1.fastq.gz"
+                r2 = dst_dir / f"{acc}_2.fastq.gz"
+                r1_tmp.replace(r1)
+                r2_tmp.replace(r2)
+                shutil.rmtree(xdir, ignore_errors=True)
+                return [r1, r2], r1.stat().st_size + r2.stat().st_size
+        except Exception:
+            pass
+    else:
         xres = subprocess.run(
-            ["xsra", "dump", "-s", "-t", "-c", "g", "-T", str(max(2, min(12, threads))), "-o", str(xdir), "-p", f"{acc}_", acc],
+            ["xsra", "dump", "-P", "https", "-s", "-t", "-c", "g", "-T", str(max(2, min(12, threads))), "-o", str(xdir), "-p", f"{acc}_", acc],
             capture_output=True, text=True,
         )
         segs = sorted(p for p in xdir.glob(f"{acc}_*.fq.gz") if p.stat().st_size > 100) + sorted(
             p for p in xdir.glob(f"{acc}_*.fastq.gz") if p.stat().st_size > 100
         )
-        segs = list(dict.fromkeys(segs))
-        if xres.returncode == 0:
-            if layout == "PAIRED" and len(segs) == 2:
-                r1 = dst_dir / f"{acc}_1.fastq.gz"
-                r2 = dst_dir / f"{acc}_2.fastq.gz"
-                segs[0].replace(r1)
-                segs[1].replace(r2)
-                shutil.rmtree(xdir, ignore_errors=True)
-                return [r1, r2], r1.stat().st_size + r2.stat().st_size
-            if layout != "PAIRED" and len(segs) >= 1:
-                se = dst_dir / f"{acc}.fastq.gz"
-                segs[0].replace(se)
-                shutil.rmtree(xdir, ignore_errors=True)
-                return [se], se.stat().st_size
-        shutil.rmtree(xdir, ignore_errors=True)
+        if xres.returncode == 0 and segs:
+            se = dst_dir / f"{acc}.fastq.gz"
+            segs[0].replace(se)
+            shutil.rmtree(xdir, ignore_errors=True)
+            return [se], se.stat().st_size
+    shutil.rmtree(xdir, ignore_errors=True)
 
     # 2. Download strictly paired _1/_2 (or SE) FASTQs from ENA HTTP
+    ena_urls_pre = [u.strip() for u in (fastq_ftp or "").split(";") if u.strip() and "sra-pub-run-odp" not in u]
     urls = list(ena_urls_pre)
     if not urls:
         eurl = f"https://www.ebi.ac.uk/ena/portal/api/filereport?accession={acc}&result=read_run&format=tsv&fields=fastq_ftp"
