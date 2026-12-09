@@ -279,8 +279,9 @@ def parse_sylph_tsv(
     for r in df.to_dict("records"):
         sf = str(r.get("Sample_file", ""))
         base = Path(sf).name
-        sid = None
-        if sample_id_map:
+        raw_sid_col = str(r.get("sample_id") or "").strip()
+        sid = raw_sid_col if (raw_sid_col and raw_sid_col.lower() != "nan") else None
+        if sid is None and sample_id_map:
             for k, v in sample_id_map.items():
                 if k in sf or k in base:
                     sid = v

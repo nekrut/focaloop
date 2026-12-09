@@ -202,6 +202,25 @@ def build_provenance_block(vm_flavor: str) -> dict[str, Any]:
 def ensure_ncbi_ref(acc: str, shared_dir: Path, need_annotation: bool = True) -> dict[str, Path]:
     """Thread/process-safe cached NCBI assembly fetch under shared_dir/ncbi_refs/<acc>."""
     dst = shared_dir / "ncbi_refs" / acc
+    marker = dst / (".READY_ANNOT" if need_annotation else ".READY_FA")
+
+    def _probe_ready() -> dict[str, Path] | None:
+        if not marker.is_file():
+            return None
+        fas = sorted(dst.rglob("*_genomic.fna.gz")) + sorted(dst.rglob("*.fna")) + sorted(dst.rglob("*.fa"))
+        gffs = sorted(dst.rglob("*_genomic.gff.gz")) + sorted(dst.rglob("*.gff*")) + sorted(dst.rglob("*.gtf*"))
+        if fas and (not need_annotation or gffs):
+            res = {"fasta": fas[0]}
+            if gffs:
+                res["annotation"] = gffs[0]
+            return res
+        return None
+
+    # Lockless fast-path when pre-cached on shared NFS
+    ready = _probe_ready()
+    if ready is not None:
+        return ready
+
     lock_dir = shared_dir / "ncbi_refs" / f".lock_{acc}"
     dst.parent.mkdir(parents=True, exist_ok=True)
     for _ in range(300):
@@ -209,17 +228,17 @@ def ensure_ncbi_ref(acc: str, shared_dir: Path, need_annotation: bool = True) ->
             os.mkdir(lock_dir)
             break
         except FileExistsError:
+            try:
+                if time.time() - lock_dir.stat().st_mtime > 600.0:
+                    shutil.rmtree(lock_dir, ignore_errors=True)
+                    continue
+            except OSError:
+                pass
             time.sleep(2.0)
     try:
-        marker = dst / (".READY_ANNOT" if need_annotation else ".READY_FA")
-        if marker.is_file():
-            fas = sorted(dst.rglob("*_genomic.fna.gz")) + sorted(dst.rglob("*.fna")) + sorted(dst.rglob("*.fa"))
-            gffs = sorted(dst.rglob("*_genomic.gff.gz")) + sorted(dst.rglob("*.gff*")) + sorted(dst.rglob("*.gtf*"))
-            if fas and (not need_annotation or gffs):
-                res = {"fasta": fas[0]}
-                if gffs:
-                    res["annotation"] = gffs[0]
-                return res
+        ready = _probe_ready()
+        if ready is not None:
+            return ready
         fetched = fetch_ncbi_assembly(acc, dst, need_annotation=need_annotation)
         marker.write_text("ok\n")
         return fetched
@@ -471,123 +490,171 @@ def run_expression_cohort(cohort_id: str, work: Path, shared: Path, out_json: Pa
         t_lg.update(_extract_expr_state_telemetry(lg_dir / "state"))
         arm_tel["logan"] = t_lg
 
-        # Arm 2: Reads full (--max-byte-fraction 1.0 --no-adaptive-stop --no-zoom, Task T6)
-        rw_dir = r_root / "raw_full"
-        rw_cmd = [
-            sys.executable, "-m", "focaloop.cli", "expressionloop",
-            "--manifest", str(m_path),
-            "--ref-fasta", str(ref_fa), "--ref-gtf", str(ref_gff),
-            *extra_ref_flags,
-            "--design", eff_design, "--contrast", eff_contrast,
-            *eff_cov_flags,
-            "--logan-mode", "off", "--no-adaptive-stop", "--no-zoom", "--max-byte-fraction", "1.0",
-            "--threads", str(threads),
-            "--state-dir", str(rw_dir / "state"),
-            "--out-de", str(rw_dir / "de.tsv"),
-            "--out-report", str(rw_dir / "report.html"),
-        ]
-        print(f"[{cohort_id}] Running Arm 2 (raw_full, max_byte_fraction=1.0)...", flush=True)
-        t_rw = _run_timed_cli(rw_cmd, rw_dir / "run.log")
-        t_rw.update(_extract_expr_state_telemetry(rw_dir / "state"))
-        arm_tel["raw_full"] = t_rw
+        # Stage all FASTQs once in parallel into local RAM scratch (/scratch) for Arm 2 (raw_full) + Arm 3 (salmon_deseq2)
+        mdf = pd.read_csv(m_path, sep="\t", dtype=str).fillna("")
+        m_records = mdf.to_dict("records")
+        staged_fq_dir = r_root / "staged_fastqs"
+        staged_fq_dir.mkdir(parents=True, exist_ok=True)
+        print(f"[{cohort_id}] Staging {len(m_records)} FASTQ runs once in parallel to {staged_fq_dir}...", flush=True)
+        t_fq0 = time.monotonic()
 
-        # Optional Adaptive Stop + Matched Fixed Subsample (P2 Todo 13 on E12 & E01)
-        if run_adaptive:
-            ad_dir = r_root / "raw_default"
-            ad_cmd = [
+        def _stage_one_expr_run(sr: dict[str, str]) -> tuple[str, str, list[Path], int]:
+            acc = (sr.get("run_accession") or sr["run_or_url"]).strip()
+            lay_r = (sr.get("library_layout") or "PAIRED").strip().upper()
+            eff_lay = "PAIRED" if "PAIR" in lay_r or lay_r == "PE" else "SINGLE"
+            per_t = max(4, min(10, threads // max(1, min(6, len(m_records)))))
+            fpaths, nb = download_run_fastqs(acc, eff_lay, sr.get("fastq_ftp", ""), staged_fq_dir / acc, threads=per_t)
+            return acc, eff_lay, fpaths, nb
+
+        staged_by_acc: dict[str, tuple[str, list[Path], int]] = {}
+        with ThreadPoolExecutor(max_workers=min(6, max(1, len(m_records)))) as ex:
+            for acc, eff_lay, fpaths, nb in ex.map(_stage_one_expr_run, m_records):
+                staged_by_acc[acc] = (eff_lay, fpaths, nb)
+        shared_fq_dl_s = time.monotonic() - t_fq0
+        shared_fq_bytes = sum(v[2] for v in staged_by_acc.values())
+        print(
+            f"[{cohort_id}] Staged {len(staged_by_acc)} runs ({shared_fq_bytes / (1024**3):.2f} GiB) in {shared_fq_dl_s:.1f}s",
+            flush=True,
+        )
+
+        # Build local staged manifest for local_bytes streaming (100% of reads, zero duplicate network transfer)
+        local_rows: list[dict[str, str]] = []
+        for sr in m_records:
+            acc = (sr.get("run_accession") or sr["run_or_url"]).strip()
+            eff_lay, fpaths, nb = staged_by_acc[acc]
+            lr = {k: v for k, v in sr.items() if k not in {"run_accession", "fastq_ftp", "fastq_md5"}}
+            lr["run_id"] = acc
+            lr["run_or_url"] = str(fpaths[0])
+            lr["mate2_url"] = str(fpaths[1]) if (eff_lay == "PAIRED" and len(fpaths) >= 2) else ""
+            lr["fastq_bytes"] = ";".join(str(p.stat().st_size) for p in fpaths)
+            local_rows.append(lr)
+        staged_m_path = r_root / "staged_local_manifest.tsv"
+        pd.DataFrame(local_rows).to_csv(staged_m_path, sep="\t", index=False)
+
+        try:
+            # Arm 2: Reads full (--max-byte-fraction 1.0 --no-adaptive-stop --no-zoom, Task T6)
+            rw_dir = r_root / "raw_full"
+            rw_cmd = [
                 sys.executable, "-m", "focaloop.cli", "expressionloop",
-                "--manifest", str(m_path),
+                "--manifest", str(staged_m_path), "--allow-local-manifest-paths",
                 "--ref-fasta", str(ref_fa), "--ref-gtf", str(ref_gff),
                 *extra_ref_flags,
-                "--design", spec["design"], "--contrast", spec["contrast"],
-                *cov_flags,
-                "--logan-mode", "off",
+                "--design", eff_design, "--contrast", eff_contrast,
+                *eff_cov_flags,
+                "--logan-mode", "off", "--no-adaptive-stop", "--no-zoom", "--max-byte-fraction", "1.0",
                 "--threads", str(threads),
-                "--state-dir", str(ad_dir / "state"),
-                "--out-de", str(ad_dir / "de.tsv"),
-                "--out-report", str(ad_dir / "report.html"),
+                "--state-dir", str(rw_dir / "state"),
+                "--out-de", str(rw_dir / "de.tsv"),
+                "--out-report", str(rw_dir / "report.html"),
             ]
-            print(f"[{cohort_id}] Running optional raw_default (adaptive_stop=True)...", flush=True)
-            t_ad = _run_timed_cli(ad_cmd, ad_dir / "run.log")
-            t_ad.update(_extract_expr_state_telemetry(ad_dir / "state"))
-            arm_tel["raw_default"] = t_ad
+            print(f"[{cohort_id}] Running Arm 2 (raw_full, max_byte_fraction=1.0)...", flush=True)
+            t_rw = _run_timed_cli(rw_cmd, rw_dir / "run.log")
+            t_rw["compute_wall_s"] = t_rw["wall_s"]
+            t_rw["shared_fastq_download_wall_s"] = round(shared_fq_dl_s, 3)
+            t_rw["wall_s"] = round(float(t_rw["compute_wall_s"]) + shared_fq_dl_s, 3)
+            t_rw.update(_extract_expr_state_telemetry(rw_dir / "state"))
+            arm_tel["raw_full"] = t_rw
 
-            pct_s = float(t_ad.get("pct_archive_streamed") or 100.0) / 100.0
-            if 0.05 <= pct_s < 0.95:
-                sub_dir = r_root / "raw_matched_subsample"
-                sub_cmd = [
+            # Optional Adaptive Stop + Matched Fixed Subsample (P2 Todo 13 on E12 & E01, deterministic local_bytes prefix ablation)
+            if run_adaptive:
+                ad_dir = r_root / "raw_default"
+                ad_cmd = [
                     sys.executable, "-m", "focaloop.cli", "expressionloop",
-                    "--manifest", str(m_path),
+                    "--manifest", str(staged_m_path), "--allow-local-manifest-paths",
                     "--ref-fasta", str(ref_fa), "--ref-gtf", str(ref_gff),
                     *extra_ref_flags,
                     "--design", spec["design"], "--contrast", spec["contrast"],
                     *cov_flags,
-                    "--logan-mode", "off", "--no-adaptive-stop", "--no-zoom",
-                    "--max-byte-fraction", f"{pct_s:.4f}",
+                    "--logan-mode", "off",
                     "--threads", str(threads),
-                    "--state-dir", str(sub_dir / "state"),
-                    "--out-de", str(sub_dir / "de.tsv"),
-                    "--out-report", str(sub_dir / "report.html"),
+                    "--state-dir", str(ad_dir / "state"),
+                    "--out-de", str(ad_dir / "de.tsv"),
+                    "--out-report", str(ad_dir / "report.html"),
                 ]
-                print(f"[{cohort_id}] Running matched fixed subsample ({pct_s:.4f})...", flush=True)
-                t_sub = _run_timed_cli(sub_cmd, sub_dir / "run.log")
-                t_sub.update(_extract_expr_state_telemetry(sub_dir / "state"))
-                arm_tel["raw_matched_subsample"] = t_sub
-                extra_routes.append("raw_matched_subsample")
+                print(f"[{cohort_id}] Running optional raw_default (adaptive_stop=True)...", flush=True)
+                t_ad = _run_timed_cli(ad_cmd, ad_dir / "run.log")
+                t_ad["compute_wall_s"] = t_ad["wall_s"]
+                t_ad["shared_fastq_download_wall_s"] = round(round(shared_fq_dl_s, 3), 3)
+                t_ad.update(_extract_expr_state_telemetry(ad_dir / "state"))
+                arm_tel["raw_default"] = t_ad
 
-        # Arm 3: Independent Salmon 2.12.0 selective alignment + tximport + standalone PyDESeq2 (streaming per-sample scratch!)
-        mdf = pd.read_csv(m_path, sep="\t", dtype=str)
-        runs_by_sid: dict[str, list[dict[str, str]]] = {}
-        meta_rows: dict[str, dict[str, str]] = {}
-        for r in mdf.to_dict("records"):
-            sid = r["sample_id"]
-            runs_by_sid.setdefault(sid, []).append(r)
-            if sid not in meta_rows:
-                meta_rows[sid] = {k: v for k, v in r.items() if k not in {
-                    "sample_id", "run_or_url", "run_accession", "read_count", "base_count",
-                    "fastq_ftp", "fastq_bytes", "library_layout", "spots_with_mates",
-                }}
+                pct_s = float(t_ad.get("pct_archive_streamed") or 100.0) / 100.0
+                if 0.05 <= pct_s < 0.95:
+                    sub_dir = r_root / "raw_matched_subsample"
+                    sub_cmd = [
+                        sys.executable, "-m", "focaloop.cli", "expressionloop",
+                        "--manifest", str(staged_m_path), "--allow-local-manifest-paths",
+                        "--ref-fasta", str(ref_fa), "--ref-gtf", str(ref_gff),
+                        *extra_ref_flags,
+                        "--design", spec["design"], "--contrast", spec["contrast"],
+                        *cov_flags,
+                        "--logan-mode", "off", "--no-adaptive-stop", "--no-zoom",
+                        "--max-byte-fraction", f"{pct_s:.4f}",
+                        "--threads", str(threads),
+                        "--state-dir", str(sub_dir / "state"),
+                        "--out-de", str(sub_dir / "de.tsv"),
+                        "--out-report", str(sub_dir / "report.html"),
+                    ]
+                    print(f"[{cohort_id}] Running matched fixed subsample ({pct_s:.4f})...", flush=True)
+                    t_sub = _run_timed_cli(sub_cmd, sub_dir / "run.log")
+                    t_sub.update(_extract_expr_state_telemetry(sub_dir / "state"))
+                    arm_tel["raw_matched_subsample"] = t_sub
+                    extra_routes.append("raw_matched_subsample")
 
-        sample_fqs: dict[str, dict[str, Any]] = {}
-        for sid, sruns in runs_by_sid.items():
-            lay = sruns[0].get("library_layout", "PAIRED")
+            # Arm 3: Independent Salmon 2.12.0 selective alignment + tximport + standalone PyDESeq2 (reusing staged FASTQs!)
+            runs_by_sid: dict[str, list[dict[str, str]]] = {}
+            meta_rows: dict[str, dict[str, str]] = {}
+            for r in m_records:
+                sid = r["sample_id"]
+                runs_by_sid.setdefault(sid, []).append(r)
+                if sid not in meta_rows:
+                    meta_rows[sid] = {k: v for k, v in r.items() if k not in {
+                        "sample_id", "run_or_url", "run_accession", "read_count", "base_count",
+                        "fastq_ftp", "fastq_bytes", "fastq_md5", "library_layout", "spots_with_mates",
+                    }}
 
-            def _make_fetcher(sr_list: list[dict[str, str]], layout_mode: str):
-                def _fetch(tmp_d: Path) -> tuple[dict[str, Any], int]:
-                    r1s, r2s, ses = [], [], []
-                    b_tot = 0
-                    for sr in sr_list:
-                        acc = (sr.get("run_accession") or sr["run_or_url"]).strip()
-                        fpaths, nb = download_run_fastqs(acc, layout_mode, sr.get("fastq_ftp", ""), tmp_d / acc, threads=6)
-                        b_tot += nb
-                        if layout_mode == "PAIRED":
-                            r1s.append(fpaths[0])
-                            r2s.append(fpaths[1])
-                        else:
-                            ses.append(fpaths[0])
-                    if layout_mode == "PAIRED":
-                        return {"layout": "PAIRED", "r1": r1s, "r2": r2s}, b_tot
-                    return {"layout": "SINGLE", "se": ses}, b_tot
-                return _fetch
+            sample_fqs: dict[str, dict[str, Any]] = {}
+            for sid, sruns in runs_by_sid.items():
+                r1s, r2s, ses = [], [], []
+                b_tot = 0
+                lay_sid = "SINGLE"
+                for sr in sruns:
+                    acc = (sr.get("run_accession") or sr["run_or_url"]).strip()
+                    eff_lay, fpaths, nb = staged_by_acc[acc]
+                    lay_sid = eff_lay
+                    b_tot += nb
+                    if eff_lay == "PAIRED":
+                        r1s.append(fpaths[0])
+                        r2s.append(fpaths[1])
+                    else:
+                        ses.append(fpaths[0])
+                if lay_sid == "PAIRED":
+                    sample_fqs[sid] = {"layout": "PAIRED", "r1": r1s, "r2": r2s, "fastq_bytes": b_tot}
+                else:
+                    sample_fqs[sid] = {"layout": "SINGLE", "se": ses, "fastq_bytes": b_tot}
 
-            sample_fqs[sid] = {"layout": lay, "fetch_fn": _make_fetcher(sruns, lay)}
-
-        meta_df = pd.DataFrame.from_dict(meta_rows, orient="index")
-        existing_cat = rw_dir / "state" / "panexpr_state" / "catalog"
-        print(f"[{cohort_id}] Running Arm 3 (salmon_deseq2)...", flush=True)
-        t_sal = run_salmon_deseq2_arm(
-            sample_fastqs=sample_fqs,
-            meta_df=meta_df,
-            ref_specs=ref_specs,
-            contrast=eff_contrast.split(":"),
-            design=eff_design,
-            out_dir=r_root / "salmon_deseq2",
-            work_dir=r_root / "tmp_salmon",
-            median_read_len=med_rl,
-            threads=threads,
-            existing_catalog_dir=existing_cat if not spec.get("with_ercc92") else None,
-        )
-        arm_tel["salmon_deseq2"] = t_sal
+            meta_df = pd.DataFrame.from_dict(meta_rows, orient="index")
+            existing_cat = rw_dir / "state" / "panexpr_state" / "catalog"
+            print(f"[{cohort_id}] Running Arm 3 (salmon_deseq2)...", flush=True)
+            t_sal = run_salmon_deseq2_arm(
+                sample_fastqs=sample_fqs,
+                meta_df=meta_df,
+                ref_specs=ref_specs,
+                contrast=eff_contrast.split(":"),
+                design=eff_design,
+                out_dir=r_root / "salmon_deseq2",
+                work_dir=r_root / "tmp_salmon",
+                median_read_len=med_rl,
+                threads=threads,
+                existing_catalog_dir=existing_cat if not spec.get("with_ercc92") else None,
+            )
+            t_sal["compute_wall_s"] = t_sal["wall_s"]
+            t_sal["shared_fastq_download_wall_s"] = round(shared_fq_dl_s, 3)
+            t_sal["wall_s"] = round(float(t_sal["compute_wall_s"]) + shared_fq_dl_s, 3)
+            t_sal["fastq_bytes"] = int(shared_fq_bytes)
+            arm_tel["salmon_deseq2"] = t_sal
+        finally:
+            shutil.rmtree(staged_fq_dir, ignore_errors=True)
         return arm_tel, extra_routes
 
     main_root = work / "arms"
@@ -1523,7 +1590,8 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
             se_files.append(fqs[0])
     fq_dl_s = time.monotonic() - t_fqdl0
 
-    # Arm 1: MetaLoop native Logan unitig route (marker taxonomy + functional + SameStr)
+    # Arm 1: MetaLoop native Logan unitig route (full GTDB-r220 Sylph production catalog + functional + SameStr)
+    eff_tax_db = str(syldb) if syldb.is_file() else None
     lg_out = work / "metaloop_logan"
     lg_out.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
@@ -1531,6 +1599,7 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
         mode="shotgun",
         reads=u_files,
         read_ids=sids,
+        taxonomy_db=eff_tax_db,
         logan_mode="logan_only",
         adaptive_stop=False,
         threads=threads,
@@ -1551,6 +1620,7 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
             reads_r1=r1_files,
             reads_r2=r2_files,
             read_ids=sids,
+            taxonomy_db=eff_tax_db,
             logan_mode="off",
             adaptive_stop=False,
             max_byte_fraction=1.0,
@@ -1565,6 +1635,7 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
             mode="shotgun",
             reads=se_files,
             single_read_ids=sids,
+            taxonomy_db=eff_tax_db,
             logan_mode="off",
             adaptive_stop=False,
             max_byte_fraction=1.0,
@@ -1591,25 +1662,83 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
             )
         else:
             subprocess.run(
-                ["sylph", "profile", str(syldb), *[str(p) for p in se_files], "-t", str(threads), "-o", str(sylph_reads_tsv)],
+                ["sylph", "profile", str(syldb), "-r", *[str(p) for p in se_files], "-t", str(threads), "-o", str(sylph_reads_tsv)],
                 check=True, capture_output=True, text=True,
             )
     syl_rw_s = time.monotonic() - t0
 
+    def _write_raw_logan_weighted_fa(uz_path: Path, dst_fa: Path, r_row: dict[str, str], max_copies: int = 128) -> int:
+        mates_r = 2.0 if (r_row.get("library_layout") or "PAIRED").upper() == "PAIRED" else 1.0
+        rc_r = int(r_row.get("read_count") or 0)
+        bc_r = int(r_row.get("base_count") or 0)
+        rlen_r = max(31.0, (bc_r / (rc_r * mates_r))) if (rc_r > 0 and bc_r > 0) else 125.0
+        eff_kpb = max(0.05, max(1.0, rlen_r - 30.0) / rlen_r)
+        ka_re = re.compile(r"\b(?:ka|km):f:([0-9.]+)")
+        kc_re = re.compile(r"\b(?:KC|kc):i:([0-9]+)")
+        proc = subprocess.Popen(["zstd", "-dc", str(uz_path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        assert proc.stdout is not None
+        n_w = 0
+        cur_hdr = ""
+        seq_parts: list[str] = []
+        uid = 0
+        with open(dst_fa, "w", encoding="utf-8") as fo:
+            def _emit(hdr_s: str, seq_s: str) -> None:
+                nonlocal n_w, uid
+                if len(seq_s) < 31:
+                    return
+                m_ka = ka_re.search(hdr_s)
+                if m_ka:
+                    ka_v = max(1.0, float(m_ka.group(1)))
+                else:
+                    m_kc = kc_re.search(hdr_s)
+                    ka_v = max(1.0, float(m_kc.group(1)) / max(1.0, len(seq_s) - 30.0)) if m_kc else 2.0
+                copies = min(max_copies, max(1, int(round(ka_v / eff_kpb))))
+                for ci in range(copies):
+                    fo.write(f">u{uid}_c{ci}\n{seq_s}\n")
+                    n_w += 1
+                uid += 1
+
+            for ln in proc.stdout:
+                if ln.startswith(">"):
+                    if cur_hdr:
+                        _emit(cur_hdr, "".join(seq_parts))
+                    cur_hdr = ln.strip()
+                    seq_parts = []
+                else:
+                    st = ln.strip()
+                    if st:
+                        seq_parts.append(st)
+            if cur_hdr:
+                _emit(cur_hdr, "".join(seq_parts))
+        proc.stdout.close()
+        proc.wait()
+        return n_w
+
     t0 = time.monotonic()
     if syldb.is_file():
-        for r, uz in zip(rows, u_files):
-            wfa = w_u_dir / f"{r['run_accession']}.weighted.fa"
-            write_multiplicity_weighted_unitigs_for_sylph(uz, wfa)
-            w_u_files.append(wfa)
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(rows)))) as ex:
+            def _prep_w(pair_ru: tuple[dict[str, str], Path]) -> Path:
+                r_item, uz_item = pair_ru
+                wfa = w_u_dir / f"{r_item['run_accession']}.weighted.fa"
+                _write_raw_logan_weighted_fa(uz_item, wfa, r_item)
+                return wfa
+            w_u_files = list(ex.map(_prep_w, zip(rows, u_files)))
         subprocess.run(
-            ["sylph", "profile", str(syldb), *[str(p) for p in w_u_files], "-t", str(threads), "-o", str(sylph_logan_tsv)],
+            ["sylph", "profile", str(syldb), "-r", *[str(p) for p in w_u_files], "-t", str(threads), "-o", str(sylph_logan_tsv)],
             check=True, capture_output=True, text=True,
         )
     syl_lg_s = time.monotonic() - t0
 
-    prof_ml_lg = parse_metaloop_taxonomy_tsv(lg_out / "abundance.tsv")
-    prof_ml_rw = parse_metaloop_taxonomy_tsv(rw_out / "abundance.tsv")
+    def _load_metaloop_arm_profile(arm_dir: Path) -> dict[str, dict[str, float]]:
+        long_tsv = arm_dir / "state" / "shotgun_taxonomy_long.tsv"
+        if long_tsv.is_file() and long_tsv.stat().st_size > 0:
+            head_ln = long_tsv.open("r", encoding="utf-8", errors="replace").readline()
+            if "Genome_file" in head_ln:
+                return parse_sylph_tsv(long_tsv, sample_id_map=sid_by_acc)
+        return parse_metaloop_taxonomy_tsv(arm_dir / "abundance.tsv")
+
+    prof_ml_lg = _load_metaloop_arm_profile(lg_out)
+    prof_ml_rw = _load_metaloop_arm_profile(rw_out)
     prof_sy_rw = parse_sylph_tsv(sylph_reads_tsv, sample_id_map=sid_by_acc)
     prof_sy_lg = parse_sylph_tsv(sylph_logan_tsv, sample_id_map=sid_by_acc)
 
