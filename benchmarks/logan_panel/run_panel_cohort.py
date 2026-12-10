@@ -1801,14 +1801,14 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
         logan_bytes += nb_u
     u_dl_s = time.monotonic() - t_udl0
 
-    # Arm 1: MetaLoop native Logan unitig route in 2-sample chunks so expanded weighted FASTAs in TMPDIR stay <= ~6-12 GiB
+    # Arm 1: MetaLoop native Logan unitig route in 1-sample chunks so expanded weighted FASTAs stay well below /dev/shm usrquota
     eff_tax_db = str(syldb) if syldb.is_file() else None
     lg_out = work / "metaloop_logan"
     lg_out.mkdir(parents=True, exist_ok=True)
     lg_chunk_dirs: list[Path] = []
     t0 = time.monotonic()
-    if len(sids) > 2:
-        chunk_sz = 2
+    if len(sids) > 1:
+        chunk_sz = 1
         for ci, start_i in enumerate(range(0, len(sids), chunk_sz)):
             c_dir = lg_out / f"chunk_{ci:02d}"
             (c_dir / "tmp").mkdir(parents=True, exist_ok=True)
@@ -1903,7 +1903,7 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
     if syldb.is_file():
         header_ln: str | None = None
         body_lines: list[str] = []
-        chunk_sz = 2
+        chunk_sz = 1
         pairs_ru = list(zip(rows, u_files))
         for ci, start_i in enumerate(range(0, len(pairs_ru), chunk_sz)):
             sub_pairs = pairs_ru[start_i:start_i + chunk_sz]
