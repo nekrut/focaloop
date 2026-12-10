@@ -1795,7 +1795,44 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
     rw_out = work / "metaloop_reads"
     rw_out.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
-    if lay == "PAIRED":
+    rw_sample_dirs: list[Path] = []
+    if len(sids) > 1:
+        # Run per-sample isolated subprocesses (max 3 concurrent so 3 x 14 GiB syldb <= 42 GiB RAM)
+        n_par = min(3, len(sids))
+        per_thr = max(4, threads // n_par)
+
+        def _run_one_meta_read_sample(idx_s: int) -> Path:
+            s_dir = rw_out / f"sample_{idx_s:02d}"
+            (s_dir / "tmp").mkdir(parents=True, exist_ok=True)
+            env_s = os.environ.copy()
+            env_s["TMPDIR"] = str(s_dir / "tmp")
+            payload = {
+                "mode": "shotgun",
+                "taxonomy_db": eff_tax_db,
+                "logan_mode": "off",
+                "adaptive_stop": False,
+                "max_byte_fraction": 1.0,
+                "threads": per_thr,
+                "state_dir": str(s_dir / "state"),
+                "out_abundance": str(s_dir / "abundance.tsv"),
+                "out_taxonomy": str(s_dir / "taxonomy.tsv"),
+                "out_report": str(s_dir / "report.html"),
+            }
+            if lay == "PAIRED":
+                payload["reads_r1"] = [str(r1_files[idx_s])]
+                payload["reads_r2"] = [str(r2_files[idx_s])]
+                payload["read_ids"] = [sids[idx_s]]
+            else:
+                payload["reads"] = [str(se_files[idx_s])]
+                payload["single_read_ids"] = [sids[idx_s]]
+            code = "import json, sys; from focaloop.metaloop.runner import run_metaloop_galaxy; run_metaloop_galaxy(**json.loads(sys.argv[1]))"
+            subprocess.run([sys.executable, "-c", code, json.dumps(payload)], check=True, env=env_s)
+            shutil.rmtree(s_dir / "tmp", ignore_errors=True)
+            return s_dir
+
+        with ThreadPoolExecutor(max_workers=n_par) as ex:
+            rw_sample_dirs = list(ex.map(_run_one_meta_read_sample, range(len(sids))))
+    elif lay == "PAIRED":
         run_metaloop_galaxy(
             mode="shotgun",
             reads_r1=r1_files,
@@ -1919,7 +1956,12 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
         return parse_metaloop_taxonomy_tsv(arm_dir / "abundance.tsv")
 
     prof_ml_lg = _load_metaloop_arm_profile(lg_out)
-    prof_ml_rw = _load_metaloop_arm_profile(rw_out)
+    if rw_sample_dirs:
+        prof_ml_rw = {}
+        for sd_i in rw_sample_dirs:
+            prof_ml_rw.update(_load_metaloop_arm_profile(sd_i))
+    else:
+        prof_ml_rw = _load_metaloop_arm_profile(rw_out)
     prof_sy_rw = parse_sylph_tsv(sylph_reads_tsv, sample_id_map=sid_by_acc)
     prof_sy_lg = parse_sylph_tsv(sylph_logan_tsv, sample_id_map=sid_by_acc)
 
