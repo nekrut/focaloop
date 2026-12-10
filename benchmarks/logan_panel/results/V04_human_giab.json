@@ -1,0 +1,180 @@
+{
+ "cohort_id": "V04_human_giab",
+ "provenance": {
+  "focaloop_commit": "d6b41368962ed8c349c0be4156caca88f42302a5",
+  "focaloop_core_commit": "8408fe034ae8c73da5524cd24bc01ebfb73349de",
+  "container_image": "ghcr.io/nekrut/focaloop:0.5.4",
+  "container_digest": "sha256:b5491dfdbb2770f85164f34ed3c45ddeeeef8855e0c0d5952ced46b97fecc285",
+  "vm_flavor": "m3.2xl",
+  "vm_hostname": "focaloops-1",
+  "vcpus": 64,
+  "ram_gib": 245.8,
+  "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39",
+  "timestamp_utc": "2026-12-10T14:21:56Z"
+ },
+ "t4_diploid_support_finding": {
+  "supported": true,
+  "details": "variationloop --analysis-mode logan_unitigs --ploidy diploid natively genotypes 0/0, 0/1, and 1/1 using an overdispersed Beta-Binomial model on scaled unitig abundance (0.45 * ka), subject to a <= 400 Mb --targets-bed span gate (chr20-22 = 162.2 Mb) and single-accession ka>=2 depth."
+ },
+ "run_accession": "SRR12898349",
+ "target_chromosomes": [
+  "chr20",
+  "chr21",
+  "chr22"
+ ],
+ "arm_metrics": {
+  "logan_fullref_chr20_22": {
+   "wall_s": 4119.32,
+   "peak_rss_mib": 70953.63,
+   "download_wall_s": 37.99,
+   "input_bytes": 3636650852
+  },
+  "logan_chr20_22_only": {
+   "wall_s": 2245.959,
+   "peak_rss_mib": 4246.98,
+   "download_wall_s": 37.99,
+   "input_bytes": 3636650852
+  },
+  "raw_full_diploid_wgs": {
+   "wall_s": 2772.829,
+   "peak_rss_mib": 17069.37,
+   "download_wall_s": 492.902,
+   "input_bytes": 32907278179
+  },
+  "independent_bwa_mem2_bcftools": {
+   "wall_s": 8134.234,
+   "download_wall_s": 492.902,
+   "input_bytes": 32907278179
+  }
+ },
+ "giab_v421_scores": {
+  "logan_fullref_chr20_22": {
+   "rtg_vcfeval_all_summary": "Threshold  True-pos-baseline  True-pos-call  False-pos  False-neg  Precision  Sensitivity  F-measure\n----------------------------------------------------------------------------------------------------\n    7.000             138353         138424       3933      44567     0.9724       0.7564     0.8509\n     None             138719         138790       5324      44201     0.9631       0.7584     0.8485\n",
+   "rtg_vcfeval": {
+    "tp_baseline": 138719,
+    "tp_call": 138790,
+    "fp": 5324,
+    "fn": 44201,
+    "precision": 0.9631,
+    "recall": 0.7584,
+    "f1": 0.8485
+   },
+   "confident_snv": {
+    "n_truth": 157564,
+    "n_calls": 129454,
+    "tp_allele": 127351,
+    "tp_exact_gt": 125343,
+    "allele_precision": 0.9838,
+    "allele_recall": 0.8082,
+    "allele_f1": 0.8874,
+    "gt_concordance_on_tp": 0.9842
+   },
+   "confident_indel": {
+    "n_truth": 26958,
+    "n_calls": 14663,
+    "tp_allele": 14540,
+    "tp_exact_gt": 13586,
+    "allele_precision": 0.9916,
+    "allele_recall": 0.5394,
+    "allele_f1": 0.6987,
+    "gt_concordance_on_tp": 0.9344
+   }
+  },
+  "logan_chr20_22_only": {
+   "rtg_vcfeval_all_summary": "Threshold  True-pos-baseline  True-pos-call  False-pos  False-neg  Precision  Sensitivity  F-measure\n----------------------------------------------------------------------------------------------------\n   12.000             132692         132751     646536      50228     0.1703       0.7254     0.2759\n     None             134506         134575     669976      48414     0.1673       0.7353     0.2725\n",
+   "rtg_vcfeval": {
+    "tp_baseline": 134506,
+    "tp_call": 134575,
+    "fp": 669976,
+    "fn": 48414,
+    "precision": 0.1673,
+    "recall": 0.7353,
+    "f1": 0.2725
+   },
+   "confident_snv": {
+    "n_truth": 157564,
+    "n_calls": 752175,
+    "tp_allele": 126138,
+    "tp_exact_gt": 121875,
+    "allele_precision": 0.1677,
+    "allele_recall": 0.8006,
+    "allele_f1": 0.2773,
+    "gt_concordance_on_tp": 0.9662
+   },
+   "confident_indel": {
+    "n_truth": 26958,
+    "n_calls": 52393,
+    "tp_allele": 14321,
+    "tp_exact_gt": 12872,
+    "allele_precision": 0.2733,
+    "allele_recall": 0.5312,
+    "allele_f1": 0.361,
+    "gt_concordance_on_tp": 0.8988
+   }
+  },
+  "raw_full_diploid_wgs": {
+   "rtg_vcfeval_all_summary": "Threshold  True-pos-baseline  True-pos-call  False-pos  False-neg  Precision  Sensitivity  F-measure\n----------------------------------------------------------------------------------------------------\n    2.000             171289         169765       5531      11631     0.9684       0.9364     0.9522\n     None             171374         169848       5639      11546     0.9679       0.9369     0.9521\n",
+   "rtg_vcfeval": {
+    "tp_baseline": 171374,
+    "tp_call": 169848,
+    "fp": 5639,
+    "fn": 11546,
+    "precision": 0.9679,
+    "recall": 0.9369,
+    "f1": 0.9521
+   },
+   "confident_snv": {
+    "n_truth": 157564,
+    "n_calls": 149779,
+    "tp_allele": 147976,
+    "tp_exact_gt": 147407,
+    "allele_precision": 0.988,
+    "allele_recall": 0.9391,
+    "allele_f1": 0.9629,
+    "gt_concordance_on_tp": 0.9962
+   },
+   "confident_indel": {
+    "n_truth": 26958,
+    "n_calls": 25706,
+    "tp_allele": 22186,
+    "tp_exact_gt": 21227,
+    "allele_precision": 0.8631,
+    "allele_recall": 0.823,
+    "allele_f1": 0.8425,
+    "gt_concordance_on_tp": 0.9568
+   }
+  },
+  "independent_bwa_mem2_bcftools": {
+   "rtg_vcfeval_all_summary": "Threshold  True-pos-baseline  True-pos-call  False-pos  False-neg  Precision  Sensitivity  F-measure\n----------------------------------------------------------------------------------------------------\n     None             171412         171957       6667      11508     0.9627       0.9371     0.9497\n",
+   "rtg_vcfeval": {
+    "tp_baseline": 171412,
+    "tp_call": 171957,
+    "fp": 6667,
+    "fn": 11508,
+    "precision": 0.9627,
+    "recall": 0.9371,
+    "f1": 0.9497
+   },
+   "confident_snv": {
+    "n_truth": 157564,
+    "n_calls": 158347,
+    "tp_allele": 154351,
+    "tp_exact_gt": 154126,
+    "allele_precision": 0.9748,
+    "allele_recall": 0.9796,
+    "allele_f1": 0.9772,
+    "gt_concordance_on_tp": 0.9985
+   },
+   "confident_indel": {
+    "n_truth": 26958,
+    "n_calls": 20281,
+    "tp_allele": 20057,
+    "tp_exact_gt": 18547,
+    "allele_precision": 0.989,
+    "allele_recall": 0.744,
+    "allele_f1": 0.8492,
+    "gt_concordance_on_tp": 0.9247
+   }
+  }
+ }
+}
