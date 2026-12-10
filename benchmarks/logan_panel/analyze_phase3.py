@@ -35,34 +35,47 @@ def _clean_wall(arm_d: dict[str, Any], key: str = "wall_s") -> float | None:
 
 
 def _summarize_v07_grid(d: dict[str, Any]) -> dict[str, Any]:
-    cells = d.get("cells", {})
-    by_depth_af: dict[str, dict[str, list[float]]] = {}
-    for cid, c in cells.items():
-        rl = c.get("read_len")
-        dp = c.get("depth")
-        af = c.get("af")
-        ws = c.get("by_threshold", {}).get("min_wsaf_0.01") or c.get("min_wsaf_0.01") or c
-        lg_rec = (ws.get("logan") or {}).get("snv_recall")
-        rw_rec = (ws.get("raw") or {}).get("snv_recall")
-        if lg_rec is None and isinstance(ws.get("snv"), dict):
-            lg_rec = ws["snv"].get("logan_recall_of_truth")
-            rw_rec = ws["snv"].get("raw_recall_of_truth")
-        key = f"depth_{dp}_af_{af}"
-        slot = by_depth_af.setdefault(key, {"logan": [], "raw": [], "read_lengths": []})
-        if lg_rec is not None:
-            slot["logan"].append(float(lg_rec))
-        if rw_rec is not None:
-            slot["raw"].append(float(rw_rec))
-        if rl is not None:
-            slot["read_lengths"].append(int(rl))
+    raw_cells = d.get("cells", [])
+    cell_list = list(raw_cells.values()) if isinstance(raw_cells, dict) else list(raw_cells)
+    by_depth_af: dict[tuple[float, float], dict[str, list[float]]] = {}
+    for c in cell_list:
+        dp = float(c.get("depth", 0.0))
+        af = float(c.get("af", 0.0))
+        routes = c.get("routes", {})
+        lg_r = routes.get("logan|min_wsaf_0.01", {})
+        rw_r = routes.get("raw|min_wsaf_0.01", {})
+        lg_def = routes.get("logan|default", {})
+        rw_def = routes.get("raw|default", {})
+        slot = by_depth_af.setdefault(
+            (dp, af),
+            {"logan_all": [], "raw_all": [], "logan_snv_iso": [], "raw_snv_iso": [], "logan_default": [], "raw_default": []},
+        )
+        if lg_r.get("recall") is not None:
+            slot["logan_all"].append(float(lg_r["recall"]))
+        if rw_r.get("recall") is not None:
+            slot["raw_all"].append(float(rw_r["recall"]))
+        lg_iso = (lg_r.get("by_class") or {}).get("snv_isolated", {}).get("recall")
+        rw_iso = (rw_r.get("by_class") or {}).get("snv_isolated", {}).get("recall")
+        if lg_iso is not None:
+            slot["logan_snv_iso"].append(float(lg_iso))
+        if rw_iso is not None:
+            slot["raw_snv_iso"].append(float(rw_iso))
+        if lg_def.get("recall") is not None:
+            slot["logan_default"].append(float(lg_def["recall"]))
+        if rw_def.get("recall") is not None:
+            slot["raw_default"].append(float(rw_def["recall"]))
     out_grid: dict[str, Any] = {}
-    for k, v in sorted(by_depth_af.items()):
-        if v["logan"] or v["raw"]:
-            out_grid[k] = {
-                "logan_snv_recall_median": round(float(np.median(v["logan"])), 4) if v["logan"] else None,
-                "raw_snv_recall_median": round(float(np.median(v["raw"])), 4) if v["raw"] else None,
-            }
-    return {"n_cells": len(cells), "median_recall_by_depth_af": out_grid}
+    for (dp, af), v in sorted(by_depth_af.items()):
+        key = f"depth_{int(dp) if dp.is_integer() else dp}x_af_{af:.2f}"
+        out_grid[key] = {
+            "logan_min_wsaf_0.01_recall_median": round(float(np.median(v["logan_all"])), 4) if v["logan_all"] else None,
+            "raw_min_wsaf_0.01_recall_median": round(float(np.median(v["raw_all"])), 4) if v["raw_all"] else None,
+            "logan_min_wsaf_0.01_snv_isolated_recall_median": round(float(np.median(v["logan_snv_iso"])), 4) if v["logan_snv_iso"] else None,
+            "raw_min_wsaf_0.01_snv_isolated_recall_median": round(float(np.median(v["raw_snv_iso"])), 4) if v["raw_snv_iso"] else None,
+            "logan_default_wsaf_0.25_recall_median": round(float(np.median(v["logan_default"])), 4) if v["logan_default"] else None,
+            "raw_default_wsaf_0.25_recall_median": round(float(np.median(v["raw_default"])), 4) if v["raw_default"] else None,
+        }
+    return {"n_cells": len(cell_list), "median_recall_across_read_lengths_by_depth_af": out_grid}
 
 
 def main() -> None:
