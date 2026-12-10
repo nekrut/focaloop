@@ -600,9 +600,24 @@ def run_expression_cohort(cohort_id: str, work: Path, shared: Path, out_json: Pa
     ercc_truth_p: Path | None = None
     taqman_truth_p: Path | None = None
     if spec.get("with_ercc92"):
+        import gzip as _gzip
         ercc_fa, ercc_gff, ercc_truth_p, taqman_truth_p = ensure_ercc92_files(shared)
-        extra_ref_flags = ["--secondary-fasta", str(ercc_fa), "--secondary-gtf", str(ercc_gff), "--secondary-label", "ERCC92"]
-        ref_specs.append(("ERCC92", ercc_fa, ercc_gff))
+        comb_dir = work / "ref_with_ercc92"
+        comb_dir.mkdir(parents=True, exist_ok=True)
+        comb_fa = comb_dir / "primary_with_ERCC92.fna.gz"
+        comb_gff = comb_dir / "primary_with_ERCC92.gff.gz"
+        if not (comb_fa.is_file() and comb_gff.is_file()):
+            shutil.copyfile(ref_fa, comb_fa)
+            with open(comb_fa, "ab") as fh_fa:
+                fh_fa.write(_gzip.compress(b"\n" + ercc_fa.read_bytes() + b"\n", compresslevel=3))
+            shutil.copyfile(ref_gff, comb_gff)
+            ercc_gff_body = "\n".join(
+                ln for ln in ercc_gff.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.startswith("#")
+            )
+            with open(comb_gff, "ab") as fh_gf:
+                fh_gf.write(_gzip.compress(("\n" + ercc_gff_body + "\n").encode("utf-8"), compresslevel=3))
+        ref_fa, ref_gff = comb_fa, comb_gff
+        ref_specs = [(spec["ref"], ref_fa, ref_gff)]
 
     # Compute median read length & covariates from manifest
     man_df = pd.read_csv(man_path, sep="\t", dtype=str)
@@ -868,7 +883,7 @@ def run_expression_cohort(cohort_id: str, work: Path, shared: Path, out_json: Pa
                 threads=threads,
                 download_wall_s=round(shared_fq_dl_s, 3),
                 fastq_bytes=int(shared_fq_bytes),
-                existing_catalog_dir=existing_cat if not spec.get("with_ercc92") else None,
+                existing_catalog_dir=existing_cat,
             )
             t_sal["shared_fastq_download_wall_s"] = round(shared_fq_dl_s, 3)
             t_sal["wall_s"] = round(float(t_sal.get("total_wall_s", float(t_sal.get("compute_wall_s", 0.0)) + shared_fq_dl_s)), 3)
