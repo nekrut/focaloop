@@ -152,6 +152,7 @@ def _compute_assembly_input_fingerprint(
     hic_r2: Sequence[str | Path] | None,
     paternal_reads: Sequence[str | Path] | None,
     maternal_reads: Sequence[str | Path] | None,
+    ul_reads: Sequence[str | Path] | None,
     sra_accessions: str | None,
     paternal_sra: str | None,
     maternal_sra: str | None,
@@ -160,6 +161,10 @@ def _compute_assembly_input_fingerprint(
     genome_size_bp: int,
     budget: str,
     max_long_cov: float,
+    ul_min_len: int,
+    max_ul_cov: float,
+    ul_rate: float,
+    ul_tip: int,
     sample_name: str,
 ) -> dict[str, Any]:
     return {
@@ -169,6 +174,10 @@ def _compute_assembly_input_fingerprint(
         "genome_size_bp": int(genome_size_bp),
         "budget": budget,
         "max_long_cov": float(max_long_cov),
+        "ul_min_len": int(ul_min_len),
+        "max_ul_cov": float(max_ul_cov),
+        "ul_rate": float(ul_rate),
+        "ul_tip": int(ul_tip),
         "sra_accessions": (sra_accessions or "").strip(),
         "paternal_sra": (paternal_sra or "").strip(),
         "maternal_sra": (maternal_sra or "").strip(),
@@ -177,6 +186,7 @@ def _compute_assembly_input_fingerprint(
         "hic_r2": [_fast_file_digest(Path(p)) for p in (hic_r2 or [])],
         "paternal_reads": [_fast_file_digest(Path(p)) for p in (paternal_reads or [])],
         "maternal_reads": [_fast_file_digest(Path(p)) for p in (maternal_reads or [])],
+        "ul_reads": [_fast_file_digest(Path(p)) for p in (ul_reads or [])],
     }
 
 
@@ -1135,6 +1145,10 @@ def run_assemblyloop_galaxy(
     paternal_sra: str | None = None,
     maternal_sra: str | None = None,
     ul_reads: Sequence[str | Path] | None = None,
+    ul_min_len: int = 50_000,
+    max_ul_cov: float = 35.0,
+    ul_rate: float = 0.2,
+    ul_tip: int = 6,
     resume_state: str | Path | None = None,
     compleasm_lineage: str = "auto",
     budget: str = "auto",
@@ -1427,6 +1441,7 @@ def run_assemblyloop_galaxy(
             hic_r2=hic_r2,
             paternal_reads=paternal_reads,
             maternal_reads=maternal_reads,
+            ul_reads=ul_reads,
             sra_accessions=sra_accessions,
             paternal_sra=paternal_sra,
             maternal_sra=maternal_sra,
@@ -1435,6 +1450,10 @@ def run_assemblyloop_galaxy(
             genome_size_bp=genome_size_bp,
             budget=budget,
             max_long_cov=max_long_cov,
+            ul_min_len=ul_min_len,
+            max_ul_cov=max_ul_cov,
+            ul_rate=ul_rate,
+            ul_tip=ul_tip,
             sample_name=sample_name,
         )
         fp_file = work / "input_fingerprint.json"
@@ -1458,8 +1477,25 @@ def run_assemblyloop_galaxy(
 
         purged_haplotigs_path: Path | None = None
         comp_status = "SKIP_NO_COMPLEASM_DB"
+        ul_stage1_telemetry: dict[str, Any] = {
+            "enabled": False,
+            "raw_reads": 0,
+            "raw_bp": 0,
+            "short_discarded": 0,
+            "kept_reads": 0,
+            "kept_bp": 0,
+            "min_len_bp": int(ul_min_len),
+            "keep_frac": 1.0,
+        }
+        staged_ul_cleanup: list[Path] = []
+        stage1_ul_files: list[str | Path] = []
 
         if reused_ok:
+            if (work / "ul_stage1_telemetry.json").is_file():
+                try:
+                    ul_stage1_telemetry = json.loads((work / "ul_stage1_telemetry.json").read_text(encoding="utf-8"))
+                except Exception:
+                    pass
             used_hifiasm_streaming = probe_hifiasm_streaming()
             total_raw_bp = 0
             total_kept_bp = 0
@@ -1572,11 +1608,162 @@ def run_assemblyloop_galaxy(
             else:
                 keep_frac = 1.0
 
+            stream_max_out_bp = (
+                int(round(float(max_long_cov) * pre_gsize))
+                if (budget == "auto" and has_stream_lr and pre_gsize > 0 and float(max_long_cov) > 0.0)
+                else 0
+            )
+
+            # Stage-1 Ultra-Long ONT intake filter & depth capper (`hifiasm --ul`):
+            # drops short (<50 kb) non-UL reads and caps UL coverage to max_ul_cov (default 35x) via asm_trim_core.
+            if ul_reads and tech == "hifi":
+                ul_list = [Path(u) for u in ul_reads]
+                g_ref_ul = int(genome_size_bp or pre_gsize)
+                if int(ul_min_len) <= 0:
+                    eff_ul_min_len = 500
+                elif 0 < g_ref_ul < 5_000_000 and int(ul_min_len) == 50_000:
+                    eff_ul_min_len = min(50_000, max(500, g_ref_ul // 20))
+                else:
+                    eff_ul_min_len = int(ul_min_len)
+
+                has_stream_ul = any(is_stream_only_input(p) for p in ul_list)
+                comp_ul_cmd = "pigz -1 -p 4" if shutil.which("pigz") else "gzip -1"
+                ul_stats_json = work / "ul_trim.json"
+
+                if not has_stream_ul:
+                    ul_cnt_json = work / "ul_count.json"
+                    stream_ul_all = build_magic_stream_shell_cmd(ul_list, threads=4)
+                    subprocess.run(
+                        [
+                            "bash",
+                            "-c",
+                            (
+                                f"set -eo pipefail && {stream_ul_all} | {shlex.quote(str(trim_exe))} "
+                                f"--count-only --no-smrtbell --min-len {eff_ul_min_len} "
+                                f"--out-stats {shlex.quote(str(ul_cnt_json))} -"
+                            ),
+                        ],
+                        check=True,
+                    )
+                    ul_cnt = json.loads(ul_cnt_json.read_text(encoding="utf-8"))
+                    ul_cnt_json.unlink(missing_ok=True)
+                    ul_post_bp = int(ul_cnt["kept_bp"])
+                    ul_kept_n = int(ul_cnt["kept_reads"])
+                    ul_short_disc = int(ul_cnt["short_discarded"])
+                    ul_raw_n = int(ul_cnt["raw_reads"])
+                    ul_raw_bp = int(ul_cnt["raw_bp"])
+                    ul_keep_frac = (
+                        compute_auto_keep_frac(
+                            ul_post_bp,
+                            g_ref_ul,
+                            target_cap_x=max_ul_cov,
+                            trigger_x=max(max_ul_cov, max_ul_cov * 1.05),
+                        )
+                        if (budget == "auto" and g_ref_ul > 0 and float(max_ul_cov) > 0.0)
+                        else 1.0
+                    )
+                    if ul_kept_n == 0:
+                        print(
+                            f"[focaloop-assemblyloop] warning: 0 --ul-reads met >= {eff_ul_min_len} bp threshold "
+                            f"(out of {ul_raw_n} raw UL reads); skipping Stage-1 hifiasm --ul",
+                            file=sys.stderr,
+                        )
+                        ul_stage1_telemetry = {
+                            "enabled": False,
+                            "raw_reads": ul_raw_n,
+                            "raw_bp": ul_raw_bp,
+                            "short_discarded": ul_short_disc,
+                            "kept_reads": 0,
+                            "kept_bp": 0,
+                            "min_len_bp": eff_ul_min_len,
+                            "keep_frac": ul_keep_frac,
+                        }
+                    elif ul_short_disc == 0 and ul_keep_frac >= 1.0:
+                        stage1_ul_files = [str(p) for p in ul_list]
+                        ul_stage1_telemetry = {
+                            "enabled": True,
+                            "raw_reads": ul_raw_n,
+                            "raw_bp": ul_raw_bp,
+                            "short_discarded": 0,
+                            "kept_reads": ul_kept_n,
+                            "kept_bp": ul_post_bp,
+                            "min_len_bp": eff_ul_min_len,
+                            "keep_frac": 1.0,
+                        }
+                    else:
+                        staged_ul_fq = work / "staged_stage1_ul.fastq.gz"
+                        staged_ul_cleanup.append(staged_ul_fq)
+                        ul_cap_arg = f"--keep-frac {ul_keep_frac}" if ul_keep_frac < 1.0 else ""
+                        subprocess.run(
+                            [
+                                "bash",
+                                "-c",
+                                (
+                                    f"set -eo pipefail && {stream_ul_all} | {shlex.quote(str(trim_exe))} "
+                                    f"--no-smrtbell --min-len {eff_ul_min_len} {ul_cap_arg} "
+                                    f"--out-stats {shlex.quote(str(ul_stats_json))} - | "
+                                    f"{comp_ul_cmd} > {shlex.quote(str(staged_ul_fq))}"
+                                ),
+                            ],
+                            check=True,
+                        )
+                        ul_st = json.loads(ul_stats_json.read_text(encoding="utf-8"))
+                        if int(ul_st["kept_reads"]) > 0 and staged_ul_fq.is_file() and staged_ul_fq.stat().st_size > 0:
+                            stage1_ul_files = [staged_ul_fq]
+                        ul_stage1_telemetry = {
+                            "enabled": bool(stage1_ul_files),
+                            "raw_reads": int(ul_st["raw_reads"]),
+                            "raw_bp": int(ul_st["raw_bp"]),
+                            "short_discarded": int(ul_st["short_discarded"]),
+                            "kept_reads": int(ul_st["kept_reads"]),
+                            "kept_bp": int(ul_st["kept_bp"]),
+                            "min_len_bp": eff_ul_min_len,
+                            "keep_frac": ul_keep_frac,
+                        }
+                else:
+                    staged_ul_fq = work / "staged_stage1_ul.fastq.gz"
+                    staged_ul_cleanup.append(staged_ul_fq)
+                    stream_ul_all = build_magic_stream_shell_cmd(ul_list, threads=4)
+                    ul_max_bp = (
+                        int(round(float(max_ul_cov) * g_ref_ul))
+                        if (budget == "auto" and g_ref_ul > 0 and float(max_ul_cov) > 0.0)
+                        else 0
+                    )
+                    ul_max_arg = f"--max-out-bp {ul_max_bp}" if ul_max_bp > 0 else ""
+                    subprocess.run(
+                        [
+                            "bash",
+                            "-c",
+                            (
+                                f"set -eo pipefail && {stream_ul_all} | {shlex.quote(str(trim_exe))} "
+                                f"--no-smrtbell --min-len {eff_ul_min_len} {ul_max_arg} "
+                                f"--out-stats {shlex.quote(str(ul_stats_json))} - | "
+                                f"{comp_ul_cmd} > {shlex.quote(str(staged_ul_fq))}"
+                            ),
+                        ],
+                        check=True,
+                    )
+                    ul_st = json.loads(ul_stats_json.read_text(encoding="utf-8"))
+                    if int(ul_st["kept_reads"]) > 0 and staged_ul_fq.is_file() and staged_ul_fq.stat().st_size > 0:
+                        stage1_ul_files = [staged_ul_fq]
+                    ul_stage1_telemetry = {
+                        "enabled": bool(stage1_ul_files),
+                        "raw_reads": int(ul_st["raw_reads"]),
+                        "raw_bp": int(ul_st["raw_bp"]),
+                        "short_discarded": int(ul_st["short_discarded"]),
+                        "kept_reads": int(ul_st["kept_reads"]),
+                        "kept_bp": int(ul_st["kept_bp"]),
+                        "min_len_bp": eff_ul_min_len,
+                        "keep_frac": round(min(1.0, int(ul_st["kept_bp"]) / float(max(1, int(ul_st["raw_bp"])))), 6),
+                    }
+                (work / "ul_stage1_telemetry.json").write_text(json.dumps(ul_stage1_telemetry, indent=2) + "\n", encoding="utf-8")
+
             total_raw_bp = 0
             total_kept_bp = 0
             total_chimeras = 0
             raw_lr_bytes = sum(
-                Path(f).stat().st_size for f in lr_list if not is_stream_only_input(f) and Path(f).is_file()
+                Path(f).stat().st_size for f in [*lr_list, *stage1_ul_files]
+                if not is_stream_only_input(f) and Path(f).is_file()
             )
             hifiasm_bin = shutil.which("hifiasm")
             used_hifiasm_streaming = (
@@ -1598,10 +1785,14 @@ def run_assemblyloop_galaxy(
                     hic_r2_files=hic_r2,
                     pat_yak=pat_yak_path,
                     mat_yak=mat_yak_path,
+                    ul_files=stage1_ul_files or None,
+                    ul_rate=ul_rate,
+                    ul_tip=ul_tip,
                     threads=threads,
                     stream_from_trim=True,
                     trim_exe=trim_exe,
                     keep_frac=keep_frac,
+                    max_out_bp=stream_max_out_bp,
                     check_smrtbell=(tech == "hifi"),
                     min_read_len=500,
                     trim_stats_out=st_f,
@@ -1619,7 +1810,12 @@ def run_assemblyloop_galaxy(
                     clean_f = work / f"clean_{idx}.fastq.gz"
                     st_f = work / f"trim_{idx}.json"
                     stream_one = build_magic_stream_shell_cmd([lrf], threads=4)
-                    cap_args = f"--keep-frac {keep_frac}" if keep_frac < 1.0 else ""
+                    cap_parts_lr: list[str] = []
+                    if keep_frac < 1.0:
+                        cap_parts_lr.append(f"--keep-frac {keep_frac}")
+                    if stream_max_out_bp > 0:
+                        cap_parts_lr.append(f"--max-out-bp {stream_max_out_bp}")
+                    cap_args = " ".join(cap_parts_lr)
                     subprocess.run(
                         [
                             "bash",
@@ -1649,10 +1845,21 @@ def run_assemblyloop_galaxy(
                     hic_r2_files=hic_r2,
                     pat_yak=pat_yak_path,
                     mat_yak=mat_yak_path,
+                    ul_files=stage1_ul_files or None,
+                    ul_rate=ul_rate,
+                    ul_tip=ul_tip,
                     threads=threads,
                 )
                 for cf in clean_lr:
                     cf.unlink(missing_ok=True)
+
+            if not has_hic:
+                for st_ul_p in staged_ul_cleanup:
+                    st_ul_p.unlink(missing_ok=True)
+                staged_ul_cleanup.clear()
+            hlog_cand = work / "contigs" / f"{sample_name}.hifiasm.log"
+            if hlog_cand.is_file() and hlog_cand.stat().st_size > 0:
+                shutil.copy2(hlog_cand, state_root / "hifiasm.log")
 
             eff_gsize = int(genome_size_bp or pre_gsize or fasta_contiguity_stats(ctg_out["hap1_fa"])["total_bp"])
             comp_stats, comp_per_ctg1, comp_ft1, comp_status = _run_compleasm_if_available(
@@ -1831,9 +2038,14 @@ def run_assemblyloop_galaxy(
                 p for p in (sibling_nuc if sibling_nuc in [v[0] for v in stage4_inputs_by_hap.values()] else None, alt_cand_fa, org_collected)
                 if p is not None and Path(p).is_file() and Path(p).stat().st_size > 0
             ]
-            # Stage 4: Opt-in Whole-Assembly Consensus Gap Closer (runs ONLY when --enable-gap-closing or --ul-reads is supplied!)
+            # Stage 4: Opt-in Whole-Assembly Consensus Gap Closer (runs when scaffold N-gaps exist and --enable-gap-closing or --ul-reads is supplied)
             has_agp_gaps = any(r["part_type"] in ("N", "U") for r in parse_agp_rows(nuc_agp))
-            zoom_inputs = list(ul_reads or []) or ([str(p) for p in lr_list] if (enable_gap_closing and has_agp_gaps) else [])
+            eff_ul_for_zoom = [str(p) for p in stage1_ul_files if Path(p).is_file()] or [
+                str(p) for p in (ul_reads or []) if not is_stream_only_input(p) and Path(p).is_file()
+            ]
+            zoom_inputs = (eff_ul_for_zoom if has_agp_gaps else []) or (
+                [str(p) for p in lr_list] if (enable_gap_closing and has_agp_gaps) else []
+            )
             if zoom_inputs:
                 zoomed_fa = work / f"{hkey}_zoomed.fa"
                 zoom_summaries[hkey] = close_gaps_with_long_reads(
@@ -1866,6 +2078,10 @@ def run_assemblyloop_galaxy(
             if hres["pretext_file"] is not None and Path(hres["pretext_file"]).is_file():
                 shutil.copy2(hres["pretext_file"], pre_dir / f"{hkey}.pretext")
                 shutil.copy2(hres["pretext_file"], saved_pre_dir / f"{hkey}.pretext")
+
+        for st_ul_p in staged_ul_cleanup:
+            st_ul_p.unlink(missing_ok=True)
+        staged_ul_cleanup.clear()
 
         # Populate primary, diploid/alternate/purged haplotype deliverables, organelle, and cobiont FASTAs
         shutil.copy2(final_hap_fastas["hap1"], out_primary)
@@ -1949,6 +2165,7 @@ def run_assemblyloop_galaxy(
             "smrtbell_chimeras_discarded": total_chimeras,
             "keep_frac": keep_frac,
             "hifiasm_streaming": bool(used_hifiasm_streaming),
+            "ul_stage1": ul_stage1_telemetry,
             "enable_gap_closing": bool(enable_gap_closing or bool(ul_reads)),
             "purge_skipped": skip_purge,
             "purge_gate": purge_reason,
@@ -2015,6 +2232,10 @@ def _write_summary_tsv(out_tsv: str | Path, meta: dict[str, Any]) -> Path:
         ("primary_max_bp", prim["max_bp"]),
         ("primary_gaps", prim["n_gaps"]),
         ("smrtbell_chimeras_discarded", meta.get("smrtbell_chimeras_discarded", 0)),
+        ("ul_stage1_enabled", bool((meta.get("ul_stage1") or {}).get("enabled", False))),
+        ("ul_stage1_kept_reads", int((meta.get("ul_stage1") or {}).get("kept_reads", 0))),
+        ("ul_stage1_kept_bp", int((meta.get("ul_stage1") or {}).get("kept_bp", 0))),
+        ("ul_stage1_short_discarded", int((meta.get("ul_stage1") or {}).get("short_discarded", 0))),
         ("decon_host_rescued", decon.get("HOST_RESCUED", 0)),
         ("decon_confirmed_cobionts", decon.get("CONFIRMED_COBIONT", 0)),
         ("decon_organelles", org_count),

@@ -427,10 +427,11 @@ def _fallback_unitig_assembler(
     prefix: str,
     is_diploid: bool,
     k: int = 31,
+    ul_files: Sequence[str | Path] | None = None,
 ) -> dict[str, Path]:
     """Compact exact-overlap unitig assembler gated strictly behind `FOCALOOP_ALLOW_TOY_FALLBACK=1`."""
     seqs: list[str] = []
-    for rf in long_read_files:
+    for rf in [*long_read_files, *(ul_files or [])]:
         for _, raw_s in iter_fastx_records(rf):
             s = raw_s.upper()
             if len(s) >= k:
@@ -495,10 +496,14 @@ def run_contig_assembly(
     hic_r2_files: Sequence[str | Path] | None = None,
     pat_yak: str | Path | None = None,
     mat_yak: str | Path | None = None,
+    ul_files: Sequence[str | Path] | None = None,
+    ul_rate: float = 0.2,
+    ul_tip: int = 6,
     threads: int = 16,
     stream_from_trim: bool = False,
     trim_exe: str | Path | None = None,
     keep_frac: float = 1.0,
+    max_out_bp: int = 0,
     check_smrtbell: bool | None = None,
     min_read_len: int = 500,
     trim_stats_out: str | Path | None = None,
@@ -510,18 +515,20 @@ def run_contig_assembly(
     is_diploid = mode in ("hic_diploid", "trio_diploid")
     hifiasm = shutil.which("hifiasm")
     has_stream_input = any(is_stream_only_input(f) for f in long_read_files)
+    has_stream_ul = any(is_stream_only_input(f) for f in (ul_files or []))
     total_input_bytes = sum(
-        Path(f).stat().st_size for f in long_read_files if not is_stream_only_input(f) and Path(f).is_file()
+        Path(f).stat().st_size for f in [*long_read_files, *(ul_files or [])]
+        if not is_stream_only_input(f) and Path(f).is_file()
     )
 
     if not hifiasm:
-        if allow_toy_fallback() and not has_stream_input:
-            return _fallback_unitig_assembler(long_read_files, out_p, prefix, is_diploid=is_diploid)
+        if allow_toy_fallback() and not has_stream_input and not has_stream_ul:
+            return _fallback_unitig_assembler(long_read_files, out_p, prefix, is_diploid=is_diploid, ul_files=ul_files)
         raise RuntimeError(
             "hifiasm executable not found on PATH (install hifiasm>=0.25 or set FOCALOOP_ALLOW_TOY_FALLBACK=1 in unit tests)"
         )
-    if allow_toy_fallback() and not has_stream_input and total_input_bytes < 500_000:
-        return _fallback_unitig_assembler(long_read_files, out_p, prefix, is_diploid=is_diploid)
+    if allow_toy_fallback() and not has_stream_input and not has_stream_ul and total_input_bytes < 500_000:
+        return _fallback_unitig_assembler(long_read_files, out_p, prefix, is_diploid=is_diploid, ul_files=ul_files)
 
     bloom_bits = 38 if genome_size_bp > 2_200_000_000 else (0 if 0 < genome_size_bp < 100_000_000 else 37)
     cmd = [hifiasm, "-t", str(threads), "-f", str(bloom_bits), "-o", str(out_p / prefix)]
@@ -543,187 +550,230 @@ def run_contig_assembly(
             raise ValueError("trio_diploid mode requires both pat_yak and mat_yak databases")
         cmd.extend(["-1", str(pat_yak), "-2", str(mat_yak)])
 
+    # hifiasm reads --ul in two passes (scall_ul_pipeline + rescall_ul_pipeline), so any stream-only UL input must be staged once
+    ul_staged_temps: list[Path] = []
+    eff_ul_paths: list[str] = []
+    if ul_files and tech == "hifi":
+        comp_ul_cmd = "pigz -1 -p 4" if shutil.which("pigz") else "gzip -1"
+        for idx_u, uf in enumerate(ul_files):
+            if is_stream_only_input(uf):
+                st_u = out_p / f"{prefix}.staged_ul_{idx_u}.fastq.gz"
+                ul_staged_temps.append(st_u)
+                subprocess.run(
+                    ["bash", "-c", f"set -eo pipefail && {build_magic_stream_shell_cmd([uf], threads=4)} | {comp_ul_cmd} > {shlex.quote(str(st_u))}"],
+                    check=True,
+                )
+                if st_u.is_file() and st_u.stat().st_size > 0:
+                    eff_ul_paths.append(str(st_u))
+            elif Path(uf).is_file() and Path(uf).stat().st_size > 0:
+                eff_ul_paths.append(str(uf))
+        if eff_ul_paths:
+            cmd.extend([
+                "--ul", ",".join(eff_ul_paths),
+                "--ul-rate", f"{float(ul_rate):g}",
+                "--ul-tip", str(int(ul_tip)),
+            ])
+
     use_streaming = probe_hifiasm_streaming(hifiasm)
+    hifiasm_log_p = out_p / f"{prefix}.hifiasm.log"
 
-    if use_streaming:
-        fifo_dir: Path | None = None
-        lr_proc: subprocess.Popen[bytes] | None = None
-        hic_p1: subprocess.Popen[bytes] | None = None
-        hic_p2: subprocess.Popen[bytes] | None = None
-        err_files: list[Any] = []
-        lr_err_f: Any = None
-        p1_err_f: Any = None
-        p2_err_f: Any = None
-        try:
-            if mode == "hic_diploid":
-                assert hic_r1_files is not None and hic_r2_files is not None
-                fifo_dir = Path(tempfile.mkdtemp(prefix="hic_fifo_", dir=str(out_p)))
-                fifo_r1 = fifo_dir / "hic_r1.fifo"
-                fifo_r2 = fifo_dir / "hic_r2.fifo"
-                os.mkfifo(fifo_r1)
-                os.mkfifo(fifo_r2)
-                cmd.extend(["--h1", str(fifo_r1), "--h2", str(fifo_r2)])
-                r1_cmd = f"set -eo pipefail && {build_magic_stream_shell_cmd(hic_r1_files, threads=4)} > {shlex.quote(str(fifo_r1))}"
-                r2_cmd = f"set -eo pipefail && {build_magic_stream_shell_cmd(hic_r2_files, threads=4)} > {shlex.quote(str(fifo_r2))}"
-                p1_err_f = tempfile.TemporaryFile(dir=str(out_p))
-                p2_err_f = tempfile.TemporaryFile(dir=str(out_p))
-                err_files.extend([p1_err_f, p2_err_f])
-                hic_p1 = subprocess.Popen(
-                    ["bash", "-c", r1_cmd], stdout=subprocess.DEVNULL, stderr=p1_err_f, start_new_session=True
-                )
-                hic_p2 = subprocess.Popen(
-                    ["bash", "-c", r2_cmd], stdout=subprocess.DEVNULL, stderr=p2_err_f, start_new_session=True
-                )
-
-            ram_arg = "0" if float(stream_ram_gb) <= 0.0 else f"{float(stream_ram_gb):g}"
-            cmd.extend(["--no-write-bin", "--stream-ram-gb", ram_arg, "-"])
-
-            raw_lr_cmd = build_magic_stream_shell_cmd(long_read_files, threads=4)
-            stats_p: Path | None = Path(trim_stats_out) if trim_stats_out else None
-            if stream_from_trim:
-                eff_trim = Path(trim_exe) if trim_exe else ensure_asm_native_bins()["asm_trim_core"]
-                do_smrt = (tech == "hifi") if check_smrtbell is None else bool(check_smrtbell)
-                smrt_flag = "" if do_smrt else "--no-smrtbell"
-                cap_args = f"--keep-frac {keep_frac}" if keep_frac < 1.0 else ""
-                if stats_p is None:
-                    stats_p = out_p / f"{prefix}.trim_stats.json"
-                stats_p.parent.mkdir(parents=True, exist_ok=True)
-                lr_stream_cmd = (
-                    f"set -eo pipefail && {raw_lr_cmd} | {shlex.quote(str(eff_trim))} {smrt_flag} "
-                    f"--min-len {int(min_read_len)} {cap_args} --out-stats {shlex.quote(str(stats_p))} -"
-                )
-            else:
-                lr_stream_cmd = f"set -eo pipefail && {raw_lr_cmd}"
-
-            lr_err_f = tempfile.TemporaryFile(dir=str(out_p))
-            err_files.append(lr_err_f)
-            lr_proc = subprocess.Popen(
-                ["bash", "-c", lr_stream_cmd], stdout=subprocess.PIPE, stderr=lr_err_f, start_new_session=True
-            )
-            assert lr_proc.stdout is not None
-            hifi_proc = subprocess.Popen(
-                cmd, stdin=lr_proc.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-            )
-            lr_proc.stdout.close()
-
-            _, hifi_err = hifi_proc.communicate()
-            lr_proc.wait(timeout=30)
-            lr_err_f.seek(0)
-            lr_err = lr_err_f.read().decode("utf-8", errors="replace")
-
-            if stream_from_trim and stats_p is not None and stats_p.is_file():
-                st_doc = json.loads(stats_p.read_text(encoding="utf-8"))
-                if int(st_doc.get("kept_reads", 0)) == 0:
-                    raise RuntimeError("Zero long reads survived Stage-1 minimum-length and SMRTbell filtering")
-
-            if lr_proc.returncode != 0:
-                raise RuntimeError(
-                    f"Long-read stream into hifiasm failed (rc={lr_proc.returncode}):\n{lr_err[-1500:]}"
-                )
-            if hifi_proc.returncode != 0:
-                raise RuntimeError(f"hifiasm failed (rc={hifi_proc.returncode}):\n{(hifi_err or '')[-2500:]}")
-
-            if mode == "hic_diploid":
-                assert hic_p1 is not None and hic_p2 is not None
-                hic_p1.wait(timeout=30)
-                hic_p2.wait(timeout=30)
-                p1_err_f.seek(0)
-                p2_err_f.seek(0)
-                p1_err = p1_err_f.read().decode("utf-8", errors="replace")
-                p2_err = p2_err_f.read().decode("utf-8", errors="replace")
-                if hic_p1.returncode != 0 or hic_p2.returncode != 0:
-                    raise RuntimeError(
-                        f"Hi-C FIFO stream failed during hifiasm phasing "
-                        f"(r1_rc={hic_p1.returncode}, r2_rc={hic_p2.returncode}):\n"
-                        f"{p1_err[-800:]}\n{p2_err[-800:]}"
+    try:
+        if use_streaming:
+            fifo_dir: Path | None = None
+            lr_proc: subprocess.Popen[bytes] | None = None
+            hic_p1: subprocess.Popen[bytes] | None = None
+            hic_p2: subprocess.Popen[bytes] | None = None
+            err_files: list[Any] = []
+            lr_err_f: Any = None
+            p1_err_f: Any = None
+            p2_err_f: Any = None
+            try:
+                if mode == "hic_diploid":
+                    assert hic_r1_files is not None and hic_r2_files is not None
+                    fifo_dir = Path(tempfile.mkdtemp(prefix="hic_fifo_", dir=str(out_p)))
+                    fifo_r1 = fifo_dir / "hic_r1.fifo"
+                    fifo_r2 = fifo_dir / "hic_r2.fifo"
+                    os.mkfifo(fifo_r1)
+                    os.mkfifo(fifo_r2)
+                    cmd.extend(["--h1", str(fifo_r1), "--h2", str(fifo_r2)])
+                    r1_cmd = f"set -eo pipefail && {build_magic_stream_shell_cmd(hic_r1_files, threads=4)} > {shlex.quote(str(fifo_r1))}"
+                    r2_cmd = f"set -eo pipefail && {build_magic_stream_shell_cmd(hic_r2_files, threads=4)} > {shlex.quote(str(fifo_r2))}"
+                    p1_err_f = tempfile.TemporaryFile(dir=str(out_p))
+                    p2_err_f = tempfile.TemporaryFile(dir=str(out_p))
+                    err_files.extend([p1_err_f, p2_err_f])
+                    hic_p1 = subprocess.Popen(
+                        ["bash", "-c", r1_cmd], stdout=subprocess.DEVNULL, stderr=p1_err_f, start_new_session=True
                     )
-        finally:
-            _terminate_proc_group(lr_proc)
-            _terminate_proc_group(hic_p1)
-            _terminate_proc_group(hic_p2)
-            for ef in err_files:
-                try:
-                    ef.close()
-                except Exception:
-                    pass
-            if fifo_dir is not None:
-                shutil.rmtree(fifo_dir, ignore_errors=True)
-    else:
-        staged_temps: list[Path] = []
-        try:
-            comp_out_cmd = "pigz -1 -p 4" if shutil.which("pigz") else "gzip -1"
-            if mode == "hic_diploid":
-                assert hic_r1_files is not None and hic_r2_files is not None
-                eff_h1: list[str] = []
-                eff_h2: list[str] = []
-                for idx_h, hf in enumerate(hic_r1_files):
-                    if is_stream_only_input(hf):
-                        st_h = out_p / f"{prefix}.staged_h1_{idx_h}.fastq.gz"
-                        staged_temps.append(st_h)
-                        subprocess.run(
-                            ["bash", "-c", f"set -eo pipefail && {build_magic_stream_shell_cmd([hf], threads=4)} | {comp_out_cmd} > {shlex.quote(str(st_h))}"],
-                            check=True,
-                        )
-                        eff_h1.append(str(st_h))
-                    else:
-                        eff_h1.append(str(hf))
-                for idx_h, hf in enumerate(hic_r2_files):
-                    if is_stream_only_input(hf):
-                        st_h = out_p / f"{prefix}.staged_h2_{idx_h}.fastq.gz"
-                        staged_temps.append(st_h)
-                        subprocess.run(
-                            ["bash", "-c", f"set -eo pipefail && {build_magic_stream_shell_cmd([hf], threads=4)} | {comp_out_cmd} > {shlex.quote(str(st_h))}"],
-                            check=True,
-                        )
-                        eff_h2.append(str(st_h))
-                    else:
-                        eff_h2.append(str(hf))
-                cmd.extend(["--h1", ",".join(eff_h1)])
-                cmd.extend(["--h2", ",".join(eff_h2)])
-            if stream_from_trim:
-                eff_trim = Path(trim_exe) if trim_exe else ensure_asm_native_bins()["asm_trim_core"]
-                do_smrt = (tech == "hifi") if check_smrtbell is None else bool(check_smrtbell)
-                smrt_flag = "" if do_smrt else "--no-smrtbell"
-                cap_args = f"--keep-frac {keep_frac}" if keep_frac < 1.0 else ""
-                stats_p = Path(trim_stats_out) if trim_stats_out else (out_p / f"{prefix}.trim_stats.json")
-                stats_p.parent.mkdir(parents=True, exist_ok=True)
-                staged_fallback = out_p / f"{prefix}.clean_fallback.fastq.gz"
-                staged_temps.append(staged_fallback)
-                raw_lr_cmd = build_magic_stream_shell_cmd(long_read_files, threads=4)
-                subprocess.run(
-                    [
-                        "bash",
-                        "-c",
-                        (
-                            f"set -eo pipefail && {raw_lr_cmd} | {shlex.quote(str(eff_trim))} {smrt_flag} "
-                            f"--min-len {int(min_read_len)} {cap_args} --out-stats {shlex.quote(str(stats_p))} - | "
-                            f"{comp_out_cmd} > {shlex.quote(str(staged_fallback))}"
-                        ),
-                    ],
-                    check=True,
-                )
-                st_doc = json.loads(stats_p.read_text(encoding="utf-8"))
-                if int(st_doc.get("kept_reads", 0)) == 0:
-                    raise RuntimeError("Zero long reads survived Stage-1 minimum-length and SMRTbell filtering")
-                cmd.append(str(staged_fallback))
-            elif has_stream_input:
-                staged_lr = out_p / f"{prefix}.staged_lr_fallback.fastq.gz"
-                staged_temps.append(staged_lr)
-                raw_lr_cmd = build_magic_stream_shell_cmd(long_read_files, threads=4)
-                subprocess.run(
-                    ["bash", "-c", f"set -eo pipefail && {raw_lr_cmd} | {comp_out_cmd} > {shlex.quote(str(staged_lr))}"],
-                    check=True,
-                )
-                cmd.append(str(staged_lr))
-            else:
-                cmd.extend(str(p) for p in long_read_files)
+                    hic_p2 = subprocess.Popen(
+                        ["bash", "-c", r2_cmd], stdout=subprocess.DEVNULL, stderr=p2_err_f, start_new_session=True
+                    )
 
-            res = subprocess.run(cmd, capture_output=True, text=True)
-            if res.returncode != 0:
-                raise RuntimeError(f"hifiasm failed (rc={res.returncode}):\n{res.stderr[-2500:]}")
-        finally:
-            for st_tmp in staged_temps:
-                st_tmp.unlink(missing_ok=True)
+                ram_arg = "0" if float(stream_ram_gb) <= 0.0 else f"{float(stream_ram_gb):g}"
+                cmd.extend(["--no-write-bin", "--stream-ram-gb", ram_arg, "-"])
+
+                raw_lr_cmd = build_magic_stream_shell_cmd(long_read_files, threads=4)
+                stats_p: Path | None = Path(trim_stats_out) if trim_stats_out else None
+                if stream_from_trim:
+                    eff_trim = Path(trim_exe) if trim_exe else ensure_asm_native_bins()["asm_trim_core"]
+                    do_smrt = (tech == "hifi") if check_smrtbell is None else bool(check_smrtbell)
+                    smrt_flag = "" if do_smrt else "--no-smrtbell"
+                    cap_parts: list[str] = []
+                    if keep_frac < 1.0:
+                        cap_parts.append(f"--keep-frac {keep_frac}")
+                    if int(max_out_bp) > 0:
+                        cap_parts.append(f"--max-out-bp {int(max_out_bp)}")
+                    cap_args = " ".join(cap_parts)
+                    if stats_p is None:
+                        stats_p = out_p / f"{prefix}.trim_stats.json"
+                    stats_p.parent.mkdir(parents=True, exist_ok=True)
+                    lr_stream_cmd = (
+                        f"set -eo pipefail && {raw_lr_cmd} | {shlex.quote(str(eff_trim))} {smrt_flag} "
+                        f"--min-len {int(min_read_len)} {cap_args} --out-stats {shlex.quote(str(stats_p))} -"
+                    )
+                else:
+                    lr_stream_cmd = f"set -eo pipefail && {raw_lr_cmd}"
+
+                lr_err_f = tempfile.TemporaryFile(dir=str(out_p))
+                err_files.append(lr_err_f)
+                lr_proc = subprocess.Popen(
+                    ["bash", "-c", lr_stream_cmd], stdout=subprocess.PIPE, stderr=lr_err_f, start_new_session=True
+                )
+                assert lr_proc.stdout is not None
+                hifi_proc = subprocess.Popen(
+                    cmd, stdin=lr_proc.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                )
+                lr_proc.stdout.close()
+
+                _, hifi_err = hifi_proc.communicate()
+                if hifi_err:
+                    hifiasm_log_p.write_text(hifi_err, encoding="utf-8")
+                lr_proc.wait(timeout=30)
+                lr_err_f.seek(0)
+                lr_err = lr_err_f.read().decode("utf-8", errors="replace")
+
+                if stream_from_trim and stats_p is not None and stats_p.is_file():
+                    st_doc = json.loads(stats_p.read_text(encoding="utf-8"))
+                    if int(st_doc.get("kept_reads", 0)) == 0:
+                        raise RuntimeError("Zero long reads survived Stage-1 minimum-length and SMRTbell filtering")
+
+                if lr_proc.returncode != 0:
+                    raise RuntimeError(
+                        f"Long-read stream into hifiasm failed (rc={lr_proc.returncode}):\n{lr_err[-1500:]}"
+                    )
+                if hifi_proc.returncode != 0:
+                    raise RuntimeError(f"hifiasm failed (rc={hifi_proc.returncode}):\n{(hifi_err or '')[-2500:]}")
+
+                if mode == "hic_diploid":
+                    assert hic_p1 is not None and hic_p2 is not None
+                    hic_p1.wait(timeout=30)
+                    hic_p2.wait(timeout=30)
+                    p1_err_f.seek(0)
+                    p2_err_f.seek(0)
+                    p1_err = p1_err_f.read().decode("utf-8", errors="replace")
+                    p2_err = p2_err_f.read().decode("utf-8", errors="replace")
+                    if hic_p1.returncode != 0 or hic_p2.returncode != 0:
+                        raise RuntimeError(
+                            f"Hi-C FIFO stream failed during hifiasm phasing "
+                            f"(r1_rc={hic_p1.returncode}, r2_rc={hic_p2.returncode}):\n"
+                            f"{p1_err[-800:]}\n{p2_err[-800:]}"
+                        )
+            finally:
+                _terminate_proc_group(lr_proc)
+                _terminate_proc_group(hic_p1)
+                _terminate_proc_group(hic_p2)
+                for ef in err_files:
+                    try:
+                        ef.close()
+                    except Exception:
+                        pass
+                if fifo_dir is not None:
+                    shutil.rmtree(fifo_dir, ignore_errors=True)
+        else:
+            staged_temps: list[Path] = []
+            try:
+                comp_out_cmd = "pigz -1 -p 4" if shutil.which("pigz") else "gzip -1"
+                if mode == "hic_diploid":
+                    assert hic_r1_files is not None and hic_r2_files is not None
+                    eff_h1: list[str] = []
+                    eff_h2: list[str] = []
+                    for idx_h, hf in enumerate(hic_r1_files):
+                        if is_stream_only_input(hf):
+                            st_h = out_p / f"{prefix}.staged_h1_{idx_h}.fastq.gz"
+                            staged_temps.append(st_h)
+                            subprocess.run(
+                                ["bash", "-c", f"set -eo pipefail && {build_magic_stream_shell_cmd([hf], threads=4)} | {comp_out_cmd} > {shlex.quote(str(st_h))}"],
+                                check=True,
+                            )
+                            eff_h1.append(str(st_h))
+                        else:
+                            eff_h1.append(str(hf))
+                    for idx_h, hf in enumerate(hic_r2_files):
+                        if is_stream_only_input(hf):
+                            st_h = out_p / f"{prefix}.staged_h2_{idx_h}.fastq.gz"
+                            staged_temps.append(st_h)
+                            subprocess.run(
+                                ["bash", "-c", f"set -eo pipefail && {build_magic_stream_shell_cmd([hf], threads=4)} | {comp_out_cmd} > {shlex.quote(str(st_h))}"],
+                                check=True,
+                            )
+                            eff_h2.append(str(st_h))
+                        else:
+                            eff_h2.append(str(hf))
+                    cmd.extend(["--h1", ",".join(eff_h1)])
+                    cmd.extend(["--h2", ",".join(eff_h2)])
+                if stream_from_trim:
+                    eff_trim = Path(trim_exe) if trim_exe else ensure_asm_native_bins()["asm_trim_core"]
+                    do_smrt = (tech == "hifi") if check_smrtbell is None else bool(check_smrtbell)
+                    smrt_flag = "" if do_smrt else "--no-smrtbell"
+                    cap_parts_fb: list[str] = []
+                    if keep_frac < 1.0:
+                        cap_parts_fb.append(f"--keep-frac {keep_frac}")
+                    if int(max_out_bp) > 0:
+                        cap_parts_fb.append(f"--max-out-bp {int(max_out_bp)}")
+                    cap_args = " ".join(cap_parts_fb)
+                    stats_p = Path(trim_stats_out) if trim_stats_out else (out_p / f"{prefix}.trim_stats.json")
+                    stats_p.parent.mkdir(parents=True, exist_ok=True)
+                    staged_fallback = out_p / f"{prefix}.clean_fallback.fastq.gz"
+                    staged_temps.append(staged_fallback)
+                    raw_lr_cmd = build_magic_stream_shell_cmd(long_read_files, threads=4)
+                    subprocess.run(
+                        [
+                            "bash",
+                            "-c",
+                            (
+                                f"set -eo pipefail && {raw_lr_cmd} | {shlex.quote(str(eff_trim))} {smrt_flag} "
+                                f"--min-len {int(min_read_len)} {cap_args} --out-stats {shlex.quote(str(stats_p))} - | "
+                                f"{comp_out_cmd} > {shlex.quote(str(staged_fallback))}"
+                            ),
+                        ],
+                        check=True,
+                    )
+                    st_doc = json.loads(stats_p.read_text(encoding="utf-8"))
+                    if int(st_doc.get("kept_reads", 0)) == 0:
+                        raise RuntimeError("Zero long reads survived Stage-1 minimum-length and SMRTbell filtering")
+                    cmd.append(str(staged_fallback))
+                elif has_stream_input:
+                    staged_lr = out_p / f"{prefix}.staged_lr_fallback.fastq.gz"
+                    staged_temps.append(staged_lr)
+                    raw_lr_cmd = build_magic_stream_shell_cmd(long_read_files, threads=4)
+                    subprocess.run(
+                        ["bash", "-c", f"set -eo pipefail && {raw_lr_cmd} | {comp_out_cmd} > {shlex.quote(str(staged_lr))}"],
+                        check=True,
+                    )
+                    cmd.append(str(staged_lr))
+                else:
+                    cmd.extend(str(p) for p in long_read_files)
+
+                res = subprocess.run(cmd, capture_output=True, text=True)
+                if res.stderr:
+                    hifiasm_log_p.write_text(res.stderr, encoding="utf-8")
+                if res.returncode != 0:
+                    raise RuntimeError(f"hifiasm failed (rc={res.returncode}):\n{res.stderr[-2500:]}")
+            finally:
+                for st_tmp in staged_temps:
+                    st_tmp.unlink(missing_ok=True)
+    finally:
+        for st_u in ul_staged_temps:
+            st_u.unlink(missing_ok=True)
 
     # Mode-aware GFA priority: haploid (-l0) and primary_alt prefer collapsed primary contigs (`bp.p_ctg` / `p_ctg`) FIRST!
     if mode in ("haploid", "primary_alt"):

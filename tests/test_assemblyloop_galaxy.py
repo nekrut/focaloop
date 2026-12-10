@@ -270,3 +270,67 @@ def test_assemblyloop_galaxy_xml_passes_strict_linter() -> None:
         assert not ctx.warn_messages, ctx.warn_messages
         if xsd_schema is not None:
             assert xsd_schema.validate(ts.xml_tree), xsd_schema.error_log
+
+
+def test_assemblyloop_stage1_ul_filtering_and_graph_bridging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stage-1 --ul-reads filters short ONT fragments via asm_trim_core and bridges disjoint HiFi islands."""
+    import random
+
+    monkeypatch.setenv("FOCALOOP_ALLOW_TOY_FALLBACK", "1")
+    rng = random.Random(20261210)
+    left_island = "".join(rng.choices("ACGT", k=3000))
+    repeat_bridge = "".join(rng.choices("ACGT", k=1200))
+    right_island = "".join(rng.choices("ACGT", k=3000))
+    true_chrom = left_island + repeat_bridge + right_island
+
+    hifi_fq = tmp_path / "hifi.fq"
+    with open(hifi_fq, "w", encoding="ascii") as fh:
+        for i in range(4):
+            fh.write(f"@hifi_l_{i}\n{left_island}\n+\n{'I' * len(left_island)}\n")
+            fh.write(f"@hifi_r_{i}\n{right_island}\n+\n{'I' * len(right_island)}\n")
+
+    # Mix short (<4000 bp) ONT junk reads with ultra-long (>=5000 bp) spanning reads
+    ul_fq = tmp_path / "ont_ul.fq"
+    short_junk = "".join(rng.choices("ACGT", k=1500))
+    ul_span = left_island[-2000:] + repeat_bridge + right_island[:2000]  # 5200 bp
+    with open(ul_fq, "w", encoding="ascii") as fu:
+        for j in range(5):
+            fu.write(f"@ont_short_{j}\n{short_junk}\n+\n{'I' * len(short_junk)}\n")
+        for u in range(3):
+            fu.write(f"@ont_ul_{u}\n{ul_span}\n+\n{'I' * len(ul_span)}\n")
+
+    out_prim = tmp_path / "ul_bridged_primary.fa"
+    out_sum = tmp_path / "ul_bridged_summary.tsv"
+    sdir = tmp_path / "ul_bridged_state"
+    rc = cli_main([
+        "assemblyloop",
+        "--sample-name", "horse_toy",
+        "--tech", "hifi",
+        "--mode", "primary_alt",
+        "--genome-size-bp", str(len(true_chrom)),
+        "--long-reads", str(hifi_fq),
+        "--ul-reads", str(ul_fq),
+        "--ul-min-len", "4000",
+        "--max-ul-cov", "100.0",
+        "--compleasm-lineage", "none",
+        "--state-dir", str(sdir),
+        "--out-primary", str(out_prim),
+        "--out-haplotypes-dir", str(tmp_path / "haps"),
+        "--out-organelle", str(tmp_path / "org.fa"),
+        "--out-pretext-dir", str(tmp_path / "pre"),
+        "--out-summary", str(out_sum),
+        "--out-report", str(tmp_path / "rep.html"),
+    ])
+    assert rc == 0
+    recs = read_fasta(out_prim)
+    assert len(recs) == 1 and recs[0][1] == true_chrom
+    from focaloop.engine import STATE_META
+
+    meta = json.loads((sdir / STATE_META).read_text(encoding="utf-8"))
+    assert meta["ul_stage1"]["enabled"] is True
+    assert meta["ul_stage1"]["short_discarded"] == 5
+    assert meta["ul_stage1"]["kept_reads"] == 3
+    sum_txt = out_sum.read_text(encoding="utf-8")
+    assert "ul_stage1_enabled\tTrue" in sum_txt
+    assert "ul_stage1_short_discarded\t5" in sum_txt
+    assert "ul_stage1_kept_reads\t3" in sum_txt

@@ -402,6 +402,10 @@ def cmd_assemblyloop(a: argparse.Namespace) -> int:
             paternal_sra=a.paternal_sra,
             maternal_sra=a.maternal_sra,
             ul_reads=a.ul_reads,
+            ul_min_len=a.ul_min_len,
+            max_ul_cov=a.max_ul_cov,
+            ul_rate=a.ul_rate,
+            ul_tip=a.ul_tip,
             resume_state=a.resume_state,
             compleasm_lineage=a.compleasm_lineage,
             budget=a.budget,
@@ -1137,7 +1141,11 @@ def build_parser() -> argparse.ArgumentParser:
     al.add_argument("--maternal-reads", nargs="*", help="optional maternal short-read FASTQ(.gz) files for Trio phasing")
     al.add_argument("--paternal-sra", help="optional paternal SRA/ENA run accessions (streams Logan unitigs when available)")
     al.add_argument("--maternal-sra", help="optional maternal SRA/ENA run accessions (streams Logan unitigs when available)")
-    al.add_argument("--ul-reads", nargs="*", help="optional Ultra-Long ONT or reserve long reads for residual-span gap filling")
+    al.add_argument("--ul-reads", nargs="*", help="optional Ultra-Long ONT reads for Stage-1 hifiasm --ul hybrid assembly and residual-span gap filling")
+    al.add_argument("--ul-min-len", type=int, default=50_000, help="minimum Ultra-Long ONT read length in bp for Stage-1 hifiasm --ul (default: 50000)")
+    al.add_argument("--max-ul-cov", type=float, default=35.0, help="Ultra-Long ONT coverage cap under --budget auto for Stage-1 hifiasm --ul (default: 35x)")
+    al.add_argument("--ul-rate", type=float, default=0.2, help="maximum error rate for Stage-1 hifiasm --ul integration (default: 0.2)")
+    al.add_argument("--ul-tip", type=int, default=6, help="tip trimming unitig threshold for Stage-1 hifiasm --ul integration (default: 6)")
     al.add_argument("--enable-gap-closing", action="store_true", dest="enable_gap_closing", default=False,
                     help="enable opt-in consensus-verified gap closing across scaffold gaps")
     al.add_argument("--disable-gap-closing", action="store_false", dest="enable_gap_closing",
