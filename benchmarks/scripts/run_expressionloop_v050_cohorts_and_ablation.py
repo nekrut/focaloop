@@ -432,7 +432,12 @@ def _bootstrap_de_concordance(cand_tsv: Path, full_tsv: Path, seed: int = 42, n_
     tp = int(np.sum(sc & sf))
     fp = int(np.sum(sc & ~sf))
     fn = int(np.sum(~sc & sf))
-    f1_pt = (2.0 * tp / (2.0 * tp + fp + fn)) if (2 * tp + fp + fn) > 0 else 1.0
+    vacuous_zero_degs = (2 * tp + fp + fn) == 0
+    f1_pt: float | None = (2.0 * tp / (2.0 * tp + fp + fn)) if not vacuous_zero_degs else None
+    opp_sign = int(np.sum((sc & sf) & ((vc * vf) < 0.0)))
+    slope_pt: float | None = None
+    if int(np.sum(sf)) >= 5 and float(np.var(vf[sf])) > 0.0:
+        slope_pt = round(float(np.polyfit(vf[sf], vc[sf], 1)[0]), 4)
 
     rng = np.random.default_rng(seed)
     br, bf1 = [], []
@@ -444,21 +449,25 @@ def _bootstrap_de_concordance(cand_tsv: Path, full_tsv: Path, seed: int = 42, n_
             btp = int(np.sum(sc[ix] & sf[ix]))
             bfp = int(np.sum(sc[ix] & ~sf[ix]))
             bfn = int(np.sum(~sc[ix] & sf[ix]))
-            bf1.append((2.0 * btp / (2.0 * btp + bfp + bfn)) if (2 * btp + bfp + bfn) > 0 else 1.0)
+            if (2 * btp + bfp + bfn) > 0:
+                bf1.append(2.0 * btp / (2.0 * btp + bfp + bfn))
     return {
         "n_genes_compared": int(vc.size),
         "n_cand_degs_fdr05": int(np.sum(sc)),
         "n_ref_degs_fdr05": int(np.sum(sf)),
+        "vacuous_zero_degs": vacuous_zero_degs,
+        "opposite_sign_among_both": opp_sign,
+        "lfc_slope_cand_on_ref_among_ref_degs": slope_pt,
         "pearson_lfc_r": round(r_pt, 4),
         "pearson_lfc_r_ci95": [
             round(float(np.percentile(br, 2.5)), 4) if br else round(r_pt, 4),
             round(float(np.percentile(br, 97.5)), 4) if br else round(r_pt, 4),
         ],
-        "deg_f1_vs_full": round(f1_pt, 4),
+        "deg_f1_vs_full": round(f1_pt, 4) if f1_pt is not None else None,
         "deg_f1_ci95": [
-            round(float(np.percentile(bf1, 2.5)), 4) if bf1 else round(f1_pt, 4),
-            round(float(np.percentile(bf1, 97.5)), 4) if bf1 else round(f1_pt, 4),
-        ],
+            round(float(np.percentile(bf1, 2.5)), 4),
+            round(float(np.percentile(bf1, 97.5)), 4),
+        ] if (bf1 and f1_pt is not None) else None,
     }
 
 
@@ -782,7 +791,7 @@ def main() -> int:
 
     cohort_summaries.sort(key=lambda d: str(d["cohort_id"]))
 
-    # Evaluate direct Logan-vs-raw DE concordance on Ec_Cip_32bp_Logan vs Ec_Cip_32bp_Raw
+    # Evaluate direct Logan-vs-raw DE concordance on Ec_Cip_32bp (32 bp floor) AND E01_yeast_snf2 (51 bp real-signal anchor, P2.17)
     logan_vs_raw: dict[str, Any] = {}
     ec_logan_dir = p2_out / "Ec_Cip_32bp_Logan"
     ec_raw_dir = p2_out / "Ec_Cip_32bp_Raw"
@@ -797,6 +806,19 @@ def main() -> int:
             rp = ec_raw_dir / "queries" / f"Ec_Cip_Raw_{q_suf}.tsv"
             if lp.is_file() and rp.is_file():
                 logan_vs_raw[q_suf] = _bootstrap_de_concordance(lp, rp, seed=42)
+    yeast_panel_json = repo / "benchmarks" / "logan_panel" / "results" / "E01_yeast_snf2.json"
+    logan_vs_raw_yeast: dict[str, Any] = {}
+    if yeast_panel_json.is_file():
+        yd = json.loads(yeast_panel_json.read_text(encoding="utf-8"))
+        yc = yd.get("layer2_contrast_snf2_vs_wt") or yd.get("layer2_contrast") or {}
+        logan_vs_raw_yeast = {
+            "cohort_id": "E01_yeast_snf2",
+            "calls": yc.get("calls"),
+            "logan_vs_raw_full": yc.get("logan_vs_raw_full"),
+            "logan_vs_salmon_deseq2": yc.get("logan_vs_salmon_deseq2"),
+            "raw_full_vs_salmon_deseq2": yc.get("raw_full_vs_salmon_deseq2"),
+            "sanity_gene_YOR290C": yc.get("sanity_gene_YOR290C"),
+        }
 
     # Execute 3-arm raw-stream stopping ablation sequentially on all threads so timings are uncontended
     pa14_fa, pa14_gff = _resolve_ref_pair(s1["phase1a"]["primary_ref"], amr_fa, amr_gff, ref_cache, repo)
@@ -837,6 +859,7 @@ def main() -> int:
         "query_holdout_kind_counts": holdout_kind_counts,
         "queries_with_holdout_available": holdout_available_count,
         "swallowed_null_holdouts": unexpected_swallowed_errors,
+        "logan_vs_raw_yeast_snf2_concordance": logan_vs_raw_yeast,
         "logan_vs_raw_ec_cip_concordance": logan_vs_raw,
         "raw_stream_3arm_ablation": raw_ablation,
         "cohorts": cohort_summaries,

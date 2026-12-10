@@ -536,9 +536,15 @@ def main() -> None:
     if "raw_default" in tables:
         c_block["raw_default_vs_raw_full"] = compare_tables(tables["raw_default"], tables["raw_full"], "raw_default", "raw_full")
         c_block["logan_vs_raw_default"] = compare_tables(tables["logan"], tables["raw_default"], "logan", "raw_default")
+        if "salmon_deseq2" in tables:
+            c_block["raw_default_vs_salmon_deseq2"] = compare_tables(
+                tables["raw_default"], tables["salmon_deseq2"], "raw_default", "salmon_deseq2"
+            )
     for name in args.extra_routes:
         if name in tables and name not in ("salmon_deseq2", "raw_default"):
             c_block[f"{name}_vs_raw_full"] = compare_tables(tables[name], tables["raw_full"], name, "raw_full")
+            if "salmon_deseq2" in tables:
+                c_block[f"{name}_vs_salmon_deseq2"] = compare_tables(tables[name], tables["salmon_deseq2"], name, "salmon_deseq2")
 
     sanity_gene = args.sanity_gene if args.sanity_gene is not None else ("YOR290C" if args.cohort_id == "E01_yeast_snf2" else "")
     if sanity_gene:

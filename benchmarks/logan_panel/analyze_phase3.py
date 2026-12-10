@@ -7,8 +7,10 @@ Aggregates ``benchmarks/logan_panel/results/<cohort_id>.json`` into
      and metagenomic recall/precision as functions of read length and k-mer coverage.
   2. Model validation: split expression cohorts into odd-indexed discovery vs even-indexed
      holdout halves and evaluate out-of-cohort count-ratio stability across k-mer coverage bins.
-  3. Calibration: mock-group null distributions (E01 8v8 & 20v20, E09 5v5, E14 5v5).
-  4. Footprint: input bytes and wall-clock time per arm across Jetstream2 m3.2xl nodes.
+  3. Adaptive-stop ablation (P2.13): compare raw_default (adaptive stop + zoom) against
+     raw_matched_subsample (equal byte budget, no adaptive stop/zoom), raw_full, and salmon_deseq2.
+  4. Calibration (P2.14): mock-group null distributions (E01 8v8 & 20v20, E09 5v5, E14 5v5).
+  5. Footprint: input bytes and wall-clock time per arm across Jetstream2 m3.2xl nodes.
 """
 from __future__ import annotations
 
@@ -22,6 +24,47 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 
 
+def _clean_wall(arm_d: dict[str, Any], key: str = "wall_s") -> float | None:
+    v = arm_d.get(key)
+    if v is None:
+        return None
+    fv = float(v)
+    if fv < 1.0 and arm_d.get("reused_checkpoint"):
+        return float(arm_d["wall_seconds"]) if arm_d.get("wall_seconds") else None
+    return round(fv, 3) if fv > 0 else None
+
+
+def _summarize_v07_grid(d: dict[str, Any]) -> dict[str, Any]:
+    cells = d.get("cells", {})
+    by_depth_af: dict[str, dict[str, list[float]]] = {}
+    for cid, c in cells.items():
+        rl = c.get("read_len")
+        dp = c.get("depth")
+        af = c.get("af")
+        ws = c.get("by_threshold", {}).get("min_wsaf_0.01") or c.get("min_wsaf_0.01") or c
+        lg_rec = (ws.get("logan") or {}).get("snv_recall")
+        rw_rec = (ws.get("raw") or {}).get("snv_recall")
+        if lg_rec is None and isinstance(ws.get("snv"), dict):
+            lg_rec = ws["snv"].get("logan_recall_of_truth")
+            rw_rec = ws["snv"].get("raw_recall_of_truth")
+        key = f"depth_{dp}_af_{af}"
+        slot = by_depth_af.setdefault(key, {"logan": [], "raw": [], "read_lengths": []})
+        if lg_rec is not None:
+            slot["logan"].append(float(lg_rec))
+        if rw_rec is not None:
+            slot["raw"].append(float(rw_rec))
+        if rl is not None:
+            slot["read_lengths"].append(int(rl))
+    out_grid: dict[str, Any] = {}
+    for k, v in sorted(by_depth_af.items()):
+        if v["logan"] or v["raw"]:
+            out_grid[k] = {
+                "logan_snv_recall_median": round(float(np.median(v["logan"])), 4) if v["logan"] else None,
+                "raw_snv_recall_median": round(float(np.median(v["raw"])), 4) if v["raw"] else None,
+            }
+    return {"n_cells": len(cells), "median_recall_by_depth_af": out_grid}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--results-dir", type=Path, default=HERE / "results")
@@ -32,9 +75,11 @@ def main() -> None:
     cohorts = {p.stem: json.loads(p.read_text()) for p in files}
 
     expr_summary: list[dict[str, Any]] = []
+    adaptive_ablation: dict[str, Any] = {}
     kcov_by_cohort: dict[str, dict[str, float]] = {}
     null_summary: dict[str, Any] = {}
     footprint_rows: list[dict[str, Any]] = []
+    stage1_winners: dict[str, str] = {}
 
     for cid, d in sorted(cohorts.items()):
         prov = d.get("provenance", {})
@@ -46,17 +91,38 @@ def main() -> None:
             ca_rw = d.get("layer2_count_agreement_logan_vs_raw_full", {})
             rl = prov.get("median_read_len_bp")
             am = prov.get("arm_metrics", {})
-            lg_b = am.get("logan", {}).get("sum_logan_bytes") or am.get("logan", {}).get("total_logan_bytes") or am.get("logan", {}).get("sum_bytes_downloaded")
-            rw_b = am.get("raw_full", {}).get("sum_bytes_downloaded") or am.get("raw_full", {}).get("total_bytes_downloaded")
-            sa_b = am.get("salmon_deseq2", {}).get("input_bytes")
-            lg_s = am.get("logan", {}).get("wall_s")
-            rw_s = am.get("raw_full", {}).get("wall_s")
-            sa_s = am.get("salmon_deseq2", {}).get("total_wall_s")
+            lg_am = am.get("logan", {})
+            rw_am = am.get("raw_full", {})
+            sa_am = am.get("salmon_deseq2", {})
+
+            if rw_am.get("winner"):
+                stage1_winners[cid] = str(rw_am["winner"])
+
+            lg_b = (
+                lg_am.get("bytes_streamed_total")
+                or lg_am.get("sum_logan_bytes")
+                or lg_am.get("total_logan_bytes")
+                or lg_am.get("sum_wire_bytes")
+                or lg_am.get("sum_bytes_downloaded")
+            )
+            rw_b = (
+                rw_am.get("bytes_streamed_total")
+                or rw_am.get("total_archive_bytes")
+                or rw_am.get("sum_bytes_downloaded")
+                or rw_am.get("total_bytes_downloaded")
+                or sa_am.get("fastq_bytes")
+                or sa_am.get("input_bytes")
+            )
+            sa_b = sa_am.get("fastq_bytes") or sa_am.get("input_bytes")
+            lg_s = _clean_wall(lg_am, "wall_s")
+            rw_s = _clean_wall(rw_am, "wall_s")
+            sa_s = _clean_wall(sa_am, "total_wall_s") or _clean_wall(sa_am, "wall_s")
 
             expr_summary.append({
                 "cohort_id": cid,
                 "samples": d.get("samples"),
                 "read_len_bp": rl,
+                "stage1_reads_winner": rw_am.get("winner"),
                 "calls_logan": cblk.get("calls", {}).get("logan"),
                 "calls_raw_full": cblk.get("calls", {}).get("raw_full"),
                 "calls_salmon_deseq2": cblk.get("calls", {}).get("salmon_deseq2"),
@@ -67,10 +133,37 @@ def main() -> None:
                 "jaccard_logan_vs_salmon_deseq2": lv_sa.get("jaccard"),
                 "jaccard_raw_full_vs_salmon_deseq2": rw_sa.get("jaccard"),
                 "opposite_sign_logan_vs_raw_full": lv_rw.get("opposite_sign_among_both"),
+                "opposite_sign_logan_vs_salmon_deseq2": lv_sa.get("opposite_sign_among_both"),
                 "median_count_ratio_kcov_gt_05": ca_rw.get("median_ratio_kcov_gt_05"),
                 "not_quantifiable_low_kcov": lv_rw.get("not_quantifiable_logan"),
                 "truth_anchor": d.get("truth_anchor"),
             })
+
+            if "raw_default" in cblk.get("calls", {}) or "raw_default" in am:
+                ad_am = am.get("raw_default", {})
+                sub_am = am.get("raw_matched_subsample", {})
+                adaptive_ablation[cid] = {
+                    "calls": {
+                        k: cblk.get("calls", {}).get(k)
+                        for k in ("raw_default", "raw_matched_subsample", "raw_full", "salmon_deseq2", "logan")
+                        if k in cblk.get("calls", {})
+                    },
+                    "raw_default_telemetry": {
+                        k: ad_am.get(k)
+                        for k in ("wall_s", "compute_wall_s", "pct_archive_streamed", "cohort_pct_archive_streamed", "bytes_streamed_total", "bytes_streamed_zoom", "stop_reason", "iterations")
+                        if ad_am.get(k) is not None
+                    },
+                    "raw_matched_subsample_telemetry": {
+                        k: sub_am.get(k)
+                        for k in ("wall_s", "compute_wall_s", "pct_archive_streamed", "cohort_pct_archive_streamed", "bytes_streamed_total")
+                        if sub_am.get(k) is not None
+                    },
+                    "raw_default_vs_raw_full": cblk.get("raw_default_vs_raw_full"),
+                    "raw_matched_subsample_vs_raw_full": cblk.get("raw_matched_subsample_vs_raw_full"),
+                    "raw_default_vs_salmon_deseq2": cblk.get("raw_default_vs_salmon_deseq2"),
+                    "raw_matched_subsample_vs_salmon_deseq2": cblk.get("raw_matched_subsample_vs_salmon_deseq2"),
+                }
+
             kbins = ca_rw.get("by_kmer_coverage", {})
             if kbins:
                 kcov_by_cohort[cid] = {k: float(v["median_ratio"]) for k, v in kbins.items() if v.get("median_ratio") is not None}
@@ -79,10 +172,14 @@ def main() -> None:
             elif "layer3_wildtype_mock_groups" in d and "skipped" not in d["layer3_wildtype_mock_groups"]:
                 null_summary[cid] = d["layer3_wildtype_mock_groups"]
             footprint_rows.append({
-                "cohort_id": cid, "engine": "expression",
-                "logan_bytes": lg_b, "reads_bytes": rw_b or sa_b,
+                "cohort_id": cid,
+                "engine": "expression",
+                "logan_bytes": lg_b,
+                "reads_bytes": rw_b or sa_b,
                 "byte_reduction_x": round((rw_b or sa_b) / lg_b, 2) if (lg_b and (rw_b or sa_b)) else None,
-                "logan_wall_s": lg_s, "reads_full_wall_s": rw_s, "independent_wall_s": sa_s,
+                "logan_wall_s": lg_s,
+                "reads_full_wall_s": rw_s,
+                "independent_wall_s": sa_s,
                 "speedup_vs_reads_full_x": round(rw_s / lg_s, 2) if (lg_s and rw_s) else None,
                 "speedup_vs_independent_x": round(sa_s / lg_s, 2) if (lg_s and sa_s) else None,
             })
@@ -110,9 +207,29 @@ def main() -> None:
     meta_summary: dict[str, Any] = {}
     for cid, d in sorted(cohorts.items()):
         if cid.startswith("V"):
-            var_summary[cid] = d.get("summary") or d.get("giab_v421_scores") or {
-                "n_cells_or_isolates": len(d.get("cells") or d.get("isolates") or {}),
-            }
+            if cid == "V07_minority_mixtures":
+                var_summary[cid] = _summarize_v07_grid(d)
+            elif "giab_v421_scores" in d:
+                var_summary[cid] = {
+                    "t4_diploid_support_finding": d.get("t4_diploid_support_finding"),
+                    "target_chromosomes": d.get("target_chromosomes"),
+                    "giab_v421_scores": d["giab_v421_scores"],
+                }
+            elif "pf8_drug_resistance_sentinel_truth" in d:
+                var_summary[cid] = {
+                    "summary": d.get("summary"),
+                    "pf8_drug_resistance_sentinel_truth": d["pf8_drug_resistance_sentinel_truth"],
+                }
+            elif "summary" in d:
+                var_summary[cid] = d["summary"]
+            else:
+                var_summary[cid] = {
+                    "n_isolates": len(d.get("isolates", {})),
+                    "isolates_assembly_truth": {
+                        k: v.get("assembly_alignment_truth") for k, v in (d.get("isolates") or {}).items()
+                    },
+                }
+
             if "summary" in d and "total_logan_bytes" in d["summary"]:
                 s = d["summary"]
                 lw = s.get("total_wall_s_by_route", {}).get("logan")
@@ -121,10 +238,36 @@ def main() -> None:
                 lb = s.get("total_logan_bytes")
                 fb = s.get("total_fastq_bytes")
                 footprint_rows.append({
-                    "cohort_id": cid, "engine": "variants",
-                    "logan_bytes": lb, "reads_bytes": fb,
+                    "cohort_id": cid,
+                    "engine": "variants",
+                    "logan_bytes": lb,
+                    "reads_bytes": fb,
                     "byte_reduction_x": round(fb / lb, 2) if (lb and fb) else None,
-                    "logan_wall_s": lw, "reads_full_wall_s": rw, "independent_wall_s": bw,
+                    "logan_wall_s": lw,
+                    "reads_full_wall_s": rw,
+                    "independent_wall_s": bw,
+                    "speedup_vs_reads_full_x": round(rw / lw, 2) if (lw and rw) else None,
+                    "speedup_vs_independent_x": round(bw / lw, 2) if (lw and bw) else None,
+                })
+            elif "arm_metrics" in d and "logan_fullref_chr20_22" in d["arm_metrics"]:
+                am_v = d["arm_metrics"]
+                lg_v = am_v["logan_fullref_chr20_22"]
+                rw_v = am_v.get("raw_full_diploid_wgs", {})
+                bl_v = am_v.get("independent_bwa_mem2_bcftools", {})
+                lb = lg_v.get("input_bytes")
+                fb = rw_v.get("input_bytes") or bl_v.get("input_bytes")
+                lw = round(float(lg_v.get("wall_s", 0.0)) + float(lg_v.get("download_wall_s", 0.0)), 3)
+                rw = round(float(rw_v.get("wall_s", 0.0)) + float(rw_v.get("download_wall_s", 0.0)), 3) if rw_v else None
+                bw = round(float(bl_v.get("wall_s", 0.0)) + float(bl_v.get("download_wall_s", 0.0)), 3) if bl_v else None
+                footprint_rows.append({
+                    "cohort_id": cid,
+                    "engine": "variants",
+                    "logan_bytes": lb,
+                    "reads_bytes": fb,
+                    "byte_reduction_x": round(fb / lb, 2) if (lb and fb) else None,
+                    "logan_wall_s": lw,
+                    "reads_full_wall_s": rw,
+                    "independent_wall_s": bw,
                     "speedup_vs_reads_full_x": round(rw / lw, 2) if (lw and rw) else None,
                     "speedup_vs_independent_x": round(bw / lw, 2) if (lw and bw) else None,
                 })
@@ -134,6 +277,18 @@ def main() -> None:
                 "concordance": d.get("concordance"),
                 "mock_truth_evaluation": d.get("mock_truth_evaluation"),
                 "amr_panel_detection": d.get("amr_panel_detection"),
+                "zymo_strain_snvs": (
+                    {
+                        k: {
+                            "fixed_snv": v.get("fixed_snv"),
+                            "fixed_snv_isolated": v.get("fixed_snv_isolated"),
+                            "baseline_member_coverage": v.get("baseline_member_coverage"),
+                        }
+                        for k, v in (d.get("zymo_strain_snvs") or {}).items()
+                    }
+                    if d.get("zymo_strain_snvs")
+                    else None
+                ),
             }
             am = d.get("provenance", {}).get("arm_metrics", {})
             if "metaloop_logan" in am and "metaloop_reads" in am:
@@ -143,18 +298,44 @@ def main() -> None:
                 rw = am["metaloop_reads"].get("total_wall_s")
                 sw = am.get("independent_sylph_reads", {}).get("total_wall_s")
                 footprint_rows.append({
-                    "cohort_id": cid, "engine": "metagenomics",
-                    "logan_bytes": lb, "reads_bytes": fb,
+                    "cohort_id": cid,
+                    "engine": "metagenomics",
+                    "logan_bytes": lb,
+                    "reads_bytes": fb,
                     "byte_reduction_x": round(fb / lb, 2) if (lb and fb) else None,
-                    "logan_wall_s": lw, "reads_full_wall_s": rw, "independent_wall_s": sw,
+                    "logan_wall_s": lw,
+                    "reads_full_wall_s": rw,
+                    "independent_wall_s": sw,
                     "speedup_vs_reads_full_x": round(rw / lw, 2) if (lw and rw) else None,
                     "speedup_vs_independent_x": round(sw / lw, 2) if (lw and sw) else None,
                 })
 
+    slopes_rw = [r["slope_logan_on_raw_full"] for r in expr_summary if r.get("slope_logan_on_raw_full") is not None]
+    slopes_sa = [r["slope_logan_on_salmon_deseq2"] for r in expr_summary if r.get("slope_logan_on_salmon_deseq2") is not None]
+    jacc_rw = [r["jaccard_logan_vs_raw_full"] for r in expr_summary if r.get("jaccard_logan_vs_raw_full") is not None]
+    opp_rw = [int(r["opposite_sign_logan_vs_raw_full"]) for r in expr_summary if r.get("opposite_sign_logan_vs_raw_full") is not None]
+    byte_reds = [r["byte_reduction_x"] for r in footprint_rows if r.get("byte_reduction_x") is not None]
+    sp_rw = [r["speedup_vs_reads_full_x"] for r in footprint_rows if r.get("speedup_vs_reads_full_x") is not None]
+
+    pooled_headline = {
+        "n_expression_cohorts": len(expr_summary),
+        "n_variant_cohorts": len(var_summary),
+        "n_metagenomics_cohorts": len(meta_summary),
+        "expression_lfc_slope_on_raw_full_median": round(float(np.median(slopes_rw)), 4) if slopes_rw else None,
+        "expression_lfc_slope_on_salmon_deseq2_median": round(float(np.median(slopes_sa)), 4) if slopes_sa else None,
+        "expression_de_jaccard_vs_raw_full_median": round(float(np.median(jacc_rw)), 4) if jacc_rw else None,
+        "expression_total_opposite_sign_calls_vs_raw_full": int(sum(opp_rw)),
+        "stage1_reads_winners_observed": stage1_winners,
+        "byte_reduction_x_median": round(float(np.median(byte_reds)), 2) if byte_reds else None,
+        "speedup_vs_reads_full_x_median": round(float(np.median(sp_rw)), 2) if sp_rw else None,
+    }
+
     summary = {
         "cohorts_completed": len(cohorts),
         "cohort_ids": sorted(cohorts),
+        "pooled_headline_metrics": pooled_headline,
         "expression_operating_range": expr_summary,
+        "adaptive_stop_ablation": adaptive_ablation,
         "split_half_coverage_model_validation": split_half_validation,
         "null_calibration": null_summary,
         "variants_summary": var_summary,

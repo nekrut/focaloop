@@ -555,14 +555,30 @@ def _extract_expr_state_telemetry(state_dir: Path) -> dict[str, Any]:
     st_json = state_dir / "focaloop_state.json"
     if st_json.is_file():
         st = json.loads(st_json.read_text())
-        summ = st.get("summary", {})
-        for k in ("quantification_route", "stop_reason", "binding_condition", "pct_archive_streamed", "total_bytes_downloaded", "total_logan_bytes"):
+        summ = st.get("loop_summary") or st.get("summary") or {}
+        for k in (
+            "winner",
+            "quantification_route",
+            "stop_reason",
+            "binding_condition",
+            "pct_archive_streamed",
+            "cohort_pct_archive_streamed",
+            "bytes_streamed_total",
+            "bytes_streamed_global",
+            "bytes_streamed_zoom",
+            "total_archive_bytes",
+            "total_bytes_downloaded",
+            "total_logan_bytes",
+            "wire_reduction_x",
+            "iterations",
+            "wall_seconds",
+        ):
             if k in summ:
                 out[k] = summ[k]
     sm_pq = state_dir / "sample_metadata.parquet"
     if sm_pq.is_file():
         df = pq.read_table(sm_pq).to_pandas()
-        for col in ("bytes_downloaded", "logan_bytes", "wire_bytes"):
+        for col in ("bytes_downloaded", "logan_bytes", "wire_bytes", "bytes_streamed_total"):
             if col in df.columns:
                 s = pd.to_numeric(df[col], errors="coerce").fillna(0).sum()
                 if s > 0:
@@ -774,7 +790,7 @@ def run_expression_cohort(cohort_id: str, work: Path, shared: Path, out_json: Pa
                     t_ad.update(_extract_expr_state_telemetry(ad_dir / "state"))
                     arm_tel["raw_default"] = t_ad
 
-                pct_s = float(t_ad.get("pct_archive_streamed") or 100.0) / 100.0
+                pct_s = float(t_ad.get("cohort_pct_archive_streamed") or t_ad.get("pct_archive_streamed") or 100.0) / 100.0
                 if 0.05 <= pct_s < 0.95:
                     sub_dir = r_root / "raw_matched_subsample"
                     if (sub_dir / "de.tsv").is_file() and (sub_dir / "state").is_dir():
