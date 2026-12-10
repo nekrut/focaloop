@@ -1980,7 +1980,8 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
                     break
         except Exception:
             avail_meta_b = 0
-        ram_cap_meta = max(1, int((avail_meta_b * 0.65) // (18 << 30))) if avail_meta_b > 0 else 3
+        per_sample_work_b = (18 << 30) + int(1.5 * (fastq_bytes / max(1, len(sids))))
+        ram_cap_meta = max(1, int((avail_meta_b * 0.65) // max(18 << 30, per_sample_work_b))) if avail_meta_b > 0 else 2
         n_par = min(3, len(sids), ram_cap_meta)
         per_thr = max(4, threads // n_par)
 
