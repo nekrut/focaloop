@@ -283,11 +283,30 @@ def run_salmon_deseq2_arm(
     tx_ids = tx_df_keep["target_id"].tolist()
 
     samples = list(meta_df.index)
-    # Run salmon quant concurrently across samples (e.g. 4 workers x 8 threads on 32-64 vCPU)
+    # Run salmon quant concurrently across samples, capping workers to fit MemAvailable safely on large gentromes
     from concurrent.futures import ThreadPoolExecutor
 
-    n_workers = min(len(samples), max(1, threads // 8))
+    idx_bytes = sum(p.stat().st_size for p in idx_dir.rglob("*") if p.is_file())
+    per_worker_bytes = int(idx_bytes * 1.5) + (3 << 30)
+    avail_bytes = 0
+    try:
+        for ln in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if ln.startswith("MemAvailable:"):
+                avail_bytes = int(ln.split()[1]) * 1024
+                break
+    except Exception:
+        avail_bytes = 0
+    if avail_bytes > 0:
+        ram_cap_workers = max(1, int((avail_bytes * 0.62) // max(1, per_worker_bytes)))
+    else:
+        ram_cap_workers = max(1, threads // 8)
+    n_workers = min(len(samples), max(1, threads // 8), ram_cap_workers)
     per_thr = max(2, threads // n_workers)
+    print(
+        f"[salmon_independent] idx={idx_bytes / (1024**3):.2f} GiB, MemAvailable={avail_bytes / (1024**3):.1f} GiB -> "
+        f"{n_workers} worker(s) x {per_thr} threads",
+        flush=True,
+    )
     quant_root = work_dir / "quants"
     quant_root.mkdir(parents=True, exist_ok=True)
     fetched_bytes_lock = []
@@ -297,6 +316,12 @@ def run_salmon_deseq2_arm(
         spec = sample_fastqs[sid]
         qdir = quant_root / re.sub(r"[^A-Za-z0-9_.-]", "_", sid)
         qdir.mkdir(parents=True, exist_ok=True)
+        qsf_p = qdir / "out" / "quant.sf"
+        minfo_p = qdir / "out" / "aux_info" / "meta_info.json"
+        if qsf_p.is_file() and qsf_p.stat().st_size > 0:
+            qsf = pd.read_csv(qsf_p, sep="\t")
+            minfo = json.loads(minfo_p.read_text()) if minfo_p.is_file() else {}
+            return sid, qsf, minfo, 0, 0.0
         local_bytes = 0
         dl_s = 0.0
         tmp_fq_dir: Path | None = None
@@ -315,8 +340,7 @@ def run_salmon_deseq2_arm(
             else:
                 cmd += ["-r", *[str(p) for p in resolved_spec["se"]]]
             _sh(cmd)
-            qsf = pd.read_csv(qdir / "out" / "quant.sf", sep="\t")
-            minfo_p = qdir / "out" / "aux_info" / "meta_info.json"
+            qsf = pd.read_csv(qsf_p, sep="\t")
             minfo = json.loads(minfo_p.read_text()) if minfo_p.is_file() else {}
             return sid, qsf, minfo, local_bytes, dl_s
         finally:
@@ -339,6 +363,8 @@ def run_salmon_deseq2_arm(
             if dls > 0:
                 fetched_wall_list.append(dls)
     quant_wall_s = time.monotonic() - t_q0
+    # Free Salmon index from /dev/shm immediately after quant finishes, before tximport/PyDESeq2
+    shutil.rmtree(idx_dir, ignore_errors=True)
     if fetched_bytes_lock and fastq_bytes == 0:
         fastq_bytes = int(sum(fetched_bytes_lock))
 

@@ -622,6 +622,10 @@ def run_expression_cohort(cohort_id: str, work: Path, shared: Path, out_json: Pa
                 m_w = re.findall(r"\bwall=([0-9.]+)s", txt)
                 if m_w:
                     return round(float(m_w[-1]), 3)
+                s1 = [float(x) for x in re.findall(r"Stage 1 winner: .*?\(([0-9.]+)s\)", txt)]
+                its = [float(x) for x in re.findall(r"\[iter \d+\].*?\[([0-9.]+)s\]", txt)]
+                if s1 or its:
+                    return round(sum(s1) + sum(its), 3)
             return 0.0
 
         # Arm 1: Logan
@@ -672,6 +676,18 @@ def run_expression_cohort(cohort_id: str, work: Path, shared: Path, out_json: Pa
                 staged_by_acc[acc] = (eff_lay, fpaths, nb)
         shared_fq_dl_s = time.monotonic() - t_fq0
         shared_fq_bytes = sum(v[2] for v in staged_by_acc.values())
+        stage_tel_p = staged_fq_dir / "_stage_telemetry.json"
+        if shared_fq_dl_s >= 1.0:
+            stage_tel_p.write_text(
+                json.dumps({"shared_fastq_download_wall_s": round(shared_fq_dl_s, 3), "shared_fastq_bytes": int(shared_fq_bytes)}) + "\n",
+                encoding="utf-8",
+            )
+        elif stage_tel_p.is_file():
+            try:
+                prev_st = json.loads(stage_tel_p.read_text(encoding="utf-8"))
+                shared_fq_dl_s = float(prev_st.get("shared_fastq_download_wall_s", shared_fq_dl_s))
+            except Exception:
+                pass
         print(
             f"[{cohort_id}] Staged {len(staged_by_acc)} runs ({shared_fq_bytes / (1024**3):.2f} GiB) in {shared_fq_dl_s:.1f}s",
             flush=True,
@@ -761,25 +777,33 @@ def run_expression_cohort(cohort_id: str, work: Path, shared: Path, out_json: Pa
                 pct_s = float(t_ad.get("pct_archive_streamed") or 100.0) / 100.0
                 if 0.05 <= pct_s < 0.95:
                     sub_dir = r_root / "raw_matched_subsample"
-                    sub_cmd = [
-                        sys.executable, "-m", "focaloop.cli", "expressionloop",
-                        "--manifest", str(staged_m_path), "--allow-local-manifest-paths",
-                        "--ref-fasta", str(ref_fa), "--ref-gtf", str(ref_gff),
-                        *extra_ref_flags,
-                        "--design", spec["design"], "--contrast", spec["contrast"],
-                        *cov_flags,
-                        "--logan-mode", "off", "--no-adaptive-stop", "--no-zoom",
-                        "--max-byte-fraction", f"{pct_s:.4f}",
-                        "--threads", str(threads),
-                        "--state-dir", str(sub_dir / "state"),
-                        "--out-de", str(sub_dir / "de.tsv"),
-                        "--out-report", str(sub_dir / "report.html"),
-                    ]
-                    print(f"[{cohort_id}] Running matched fixed subsample ({pct_s:.4f})...", flush=True)
-                    t_sub = _run_timed_cli(sub_cmd, sub_dir / "run.log")
-                    t_sub.update(_extract_expr_state_telemetry(sub_dir / "state"))
-                    arm_tel["raw_matched_subsample"] = t_sub
-                    extra_routes.append("raw_matched_subsample")
+                    if (sub_dir / "de.tsv").is_file() and (sub_dir / "state").is_dir():
+                        print(f"[{cohort_id}] Reusing completed raw_matched_subsample checkpoint...", flush=True)
+                        cw_sub = _recover_cli_wall_s(sub_dir / "run.log")
+                        t_sub = {"wall_s": cw_sub, "compute_wall_s": cw_sub, "reused_checkpoint": True}
+                        t_sub.update(_extract_expr_state_telemetry(sub_dir / "state"))
+                        arm_tel["raw_matched_subsample"] = t_sub
+                        extra_routes.append("raw_matched_subsample")
+                    else:
+                        sub_cmd = [
+                            sys.executable, "-m", "focaloop.cli", "expressionloop",
+                            "--manifest", str(staged_m_path), "--allow-local-manifest-paths",
+                            "--ref-fasta", str(ref_fa), "--ref-gtf", str(ref_gff),
+                            *extra_ref_flags,
+                            "--design", spec["design"], "--contrast", spec["contrast"],
+                            *cov_flags,
+                            "--logan-mode", "off", "--no-adaptive-stop", "--no-zoom",
+                            "--max-byte-fraction", f"{pct_s:.4f}",
+                            "--threads", str(threads),
+                            "--state-dir", str(sub_dir / "state"),
+                            "--out-de", str(sub_dir / "de.tsv"),
+                            "--out-report", str(sub_dir / "report.html"),
+                        ]
+                        print(f"[{cohort_id}] Running matched fixed subsample ({pct_s:.4f})...", flush=True)
+                        t_sub = _run_timed_cli(sub_cmd, sub_dir / "run.log")
+                        t_sub.update(_extract_expr_state_telemetry(sub_dir / "state"))
+                        arm_tel["raw_matched_subsample"] = t_sub
+                        extra_routes.append("raw_matched_subsample")
 
             # Arm 3: Independent Salmon 2.12.0 selective alignment + tximport + standalone PyDESeq2 (reusing staged FASTQs!)
             runs_by_sid: dict[str, list[dict[str, str]]] = {}
