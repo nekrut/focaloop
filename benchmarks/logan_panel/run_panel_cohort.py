@@ -1405,10 +1405,11 @@ def run_variants_cohort(cohort_id: str, work: Path, shared: Path, out_json: Path
         sdf_dir = work / "ref_sdf"
         has_rtg = rtg_bin.is_file()
         if has_rtg:
-            subprocess.run([str(rtg_bin), "format", "-o", str(sdf_dir), str(sub_ref)], capture_output=True, check=True, env=rtg_env)
+            subprocess.run([str(rtg_bin), "format", "-o", str(sdf_dir), str(full_ref2)], capture_output=True, check=True, env=rtg_env)
 
         def _score_giab_vcf(cand_vcf: Path, tag: str) -> dict[str, Any]:
-            # Normalize sample name and filter to chr20-22
+            # Filter to chr20-22 (-t works without index on streams/files), normalize alleles, then reheader sample name
+            reh_v = work / f"reh_{tag}.vcf.gz"
             norm_v = work / f"norm_{tag}.vcf.gz"
             hdr_s = subprocess.run(["bcftools", "query", "-l", str(cand_vcf)], capture_output=True, text=True, check=True).stdout.splitlines()
             s_old = hdr_s[0] if hdr_s else "HG002"
@@ -1416,8 +1417,10 @@ def run_variants_cohort(cohort_id: str, work: Path, shared: Path, out_json: Path
             ren.write_text(f"{s_old} HG002\n")
             subprocess.run(
                 ["bash", "-o", "pipefail", "-c",
-                 f"bcftools reheader -s '{ren}' '{cand_vcf}' | bcftools view -r chr20,chr21,chr22 -f 'PASS,.' "
-                 f"| bcftools norm -f '{sub_ref}' -m -any -Oz -o '{norm_v}' && bcftools index -t '{norm_v}'"],
+                 f"bcftools view -t chr20,chr21,chr22 -f 'PASS,.' -Ou '{cand_vcf}' "
+                 f"| bcftools norm -f '{sub_ref}' -m -any -Oz -o '{reh_v}' "
+                 f"&& bcftools reheader -s '{ren}' -o '{norm_v}' '{reh_v}' "
+                 f"&& bcftools index -f -t '{norm_v}'"],
                 check=True,
             )
             res_d: dict[str, Any] = {}
