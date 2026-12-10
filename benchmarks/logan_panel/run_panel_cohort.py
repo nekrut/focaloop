@@ -1778,21 +1778,20 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
     sids = [r["sample_id"] for r in rows]
     lay = rows[0].get("library_layout", "PAIRED")
 
-    # Stage Logan unitigs & FASTQs into /dev/shm work
+    # Stage ONLY Logan unitigs first so expanded weighted FASTAs never coexist with multi-decade-GiB raw FASTQs in /dev/shm
     u_dir = work / "unitigs"
     fq_dir = work / "fastqs"
     w_u_dir = work / "weighted_unitigs"
     u_dir.mkdir(parents=True, exist_ok=True)
-    fq_dir.mkdir(parents=True, exist_ok=True)
     w_u_dir.mkdir(parents=True, exist_ok=True)
 
     u_files: list[Path] = []
-    w_u_files: list[Path] = []
     r1_files: list[Path] = []
     r2_files: list[Path] = []
     se_files: list[Path] = []
     logan_bytes = 0
     fastq_bytes = 0
+    sid_by_acc = {r["run_accession"]: r["sample_id"] for r in rows}
 
     t_udl0 = time.monotonic()
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(rows)))) as ex:
@@ -1802,6 +1801,140 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
         logan_bytes += nb_u
     u_dl_s = time.monotonic() - t_udl0
 
+    # Arm 1: MetaLoop native Logan unitig route in 2-sample chunks so expanded weighted FASTAs in TMPDIR stay <= ~6-12 GiB
+    eff_tax_db = str(syldb) if syldb.is_file() else None
+    lg_out = work / "metaloop_logan"
+    lg_out.mkdir(parents=True, exist_ok=True)
+    lg_chunk_dirs: list[Path] = []
+    t0 = time.monotonic()
+    if len(sids) > 2:
+        chunk_sz = 2
+        for ci, start_i in enumerate(range(0, len(sids), chunk_sz)):
+            c_dir = lg_out / f"chunk_{ci:02d}"
+            (c_dir / "tmp").mkdir(parents=True, exist_ok=True)
+            env_c = os.environ.copy()
+            env_c["TMPDIR"] = str(c_dir / "tmp")
+            payload_lg = {
+                "mode": "shotgun",
+                "reads": [str(p) for p in u_files[start_i:start_i + chunk_sz]],
+                "read_ids": list(sids[start_i:start_i + chunk_sz]),
+                "taxonomy_db": eff_tax_db,
+                "logan_mode": "logan_only",
+                "adaptive_stop": False,
+                "threads": threads,
+                "state_dir": str(c_dir / "state"),
+                "out_abundance": str(c_dir / "abundance.tsv"),
+                "out_taxonomy": str(c_dir / "taxonomy.tsv"),
+                "out_report": str(c_dir / "report.html"),
+            }
+            code_lg = "import json, sys; from focaloop.metaloop.runner import run_metaloop_galaxy; run_metaloop_galaxy(**json.loads(sys.argv[1]))"
+            subprocess.run([sys.executable, "-c", code_lg, json.dumps(payload_lg)], check=True, env=env_c)
+            shutil.rmtree(c_dir / "tmp", ignore_errors=True)
+            lg_chunk_dirs.append(c_dir)
+    else:
+        run_metaloop_galaxy(
+            mode="shotgun",
+            reads=u_files,
+            read_ids=sids,
+            taxonomy_db=eff_tax_db,
+            logan_mode="logan_only",
+            adaptive_stop=False,
+            threads=threads,
+            state_dir=lg_out / "state",
+            out_abundance=lg_out / "abundance.tsv",
+            out_taxonomy=lg_out / "taxonomy.tsv",
+            out_report=lg_out / "report.html",
+        )
+        shutil.rmtree(work / "tmp", ignore_errors=True)
+        (work / "tmp").mkdir(parents=True, exist_ok=True)
+    lg_compute_s = time.monotonic() - t0
+
+    # Arm 3b: Prototype Sylph GTDB-r220 on multiplicity-weighted Logan unitigs (in 2-sample chunks before downloading raw FASTQs)
+    sylph_logan_tsv = work / "sylph_logan.tsv"
+
+    def _write_raw_logan_weighted_fa(uz_path: Path, dst_fa: Path, r_row: dict[str, str], max_copies: int = 128) -> int:
+        mates_r = 2.0 if (r_row.get("library_layout") or "PAIRED").upper() == "PAIRED" else 1.0
+        rc_r = int(r_row.get("read_count") or 0)
+        bc_r = int(r_row.get("base_count") or 0)
+        rlen_r = max(31.0, (bc_r / (rc_r * mates_r))) if (rc_r > 0 and bc_r > 0) else 125.0
+        eff_kpb = max(0.05, max(1.0, rlen_r - 30.0) / rlen_r)
+        ka_re = re.compile(r"\b(?:ka|km):f:([0-9.]+)")
+        kc_re = re.compile(r"\b(?:KC|kc):i:([0-9]+)")
+        proc = subprocess.Popen(["zstd", "-dc", str(uz_path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        assert proc.stdout is not None
+        n_w = 0
+        cur_hdr = ""
+        seq_parts: list[str] = []
+        uid = 0
+        with open(dst_fa, "w", encoding="utf-8") as fo:
+            def _emit(hdr_s: str, seq_s: str) -> None:
+                nonlocal n_w, uid
+                if len(seq_s) < 31:
+                    return
+                m_ka = ka_re.search(hdr_s)
+                if m_ka:
+                    ka_v = max(1.0, float(m_ka.group(1)))
+                else:
+                    m_kc = kc_re.search(hdr_s)
+                    ka_v = max(1.0, float(m_kc.group(1)) / max(1.0, len(seq_s) - 30.0)) if m_kc else 2.0
+                copies = min(max_copies, max(1, int(round(ka_v / eff_kpb))))
+                for ci in range(copies):
+                    fo.write(f">u{uid}_c{ci}\n{seq_s}\n")
+                    n_w += 1
+                uid += 1
+
+            for ln in proc.stdout:
+                if ln.startswith(">"):
+                    if cur_hdr:
+                        _emit(cur_hdr, "".join(seq_parts))
+                    cur_hdr = ln.strip()
+                    seq_parts = []
+                else:
+                    st = ln.strip()
+                    if st:
+                        seq_parts.append(st)
+            if cur_hdr:
+                _emit(cur_hdr, "".join(seq_parts))
+        proc.stdout.close()
+        proc.wait()
+        return n_w
+
+    t0 = time.monotonic()
+    if syldb.is_file():
+        header_ln: str | None = None
+        body_lines: list[str] = []
+        chunk_sz = 2
+        pairs_ru = list(zip(rows, u_files))
+        for ci, start_i in enumerate(range(0, len(pairs_ru), chunk_sz)):
+            sub_pairs = pairs_ru[start_i:start_i + chunk_sz]
+            w_chunk_files: list[Path] = []
+            for r_item, uz_item in sub_pairs:
+                wfa = w_u_dir / f"{r_item['run_accession']}.weighted.fa"
+                _write_raw_logan_weighted_fa(uz_item, wfa, r_item)
+                w_chunk_files.append(wfa)
+            chunk_tsv = w_u_dir / f"sylph_logan_chunk_{ci:02d}.tsv"
+            subprocess.run(
+                ["sylph", "profile", str(syldb), "-r", *[str(p) for p in w_chunk_files], "-t", str(threads), "-o", str(chunk_tsv)],
+                check=True, capture_output=True, text=True,
+            )
+            for wf in w_chunk_files:
+                wf.unlink(missing_ok=True)
+            if chunk_tsv.is_file() and chunk_tsv.stat().st_size > 0:
+                lns = chunk_tsv.read_text(encoding="utf-8", errors="replace").splitlines()
+                if lns:
+                    if header_ln is None:
+                        header_ln = lns[0]
+                    body_lines.extend(lns[1:])
+            chunk_tsv.unlink(missing_ok=True)
+        if header_ln is not None:
+            sylph_logan_tsv.write_text("\n".join([header_ln, *body_lines]) + "\n", encoding="utf-8")
+    syl_lg_s = time.monotonic() - t0
+    # Free all unitigs and weighted unitig scratch before staging raw FASTQs
+    shutil.rmtree(w_u_dir, ignore_errors=True)
+    shutil.rmtree(u_dir, ignore_errors=True)
+
+    # Now stage raw FASTQs into /dev/shm for Arm 2 (metaloop_reads) + Arm 3a (independent_sylph_reads)
+    fq_dir.mkdir(parents=True, exist_ok=True)
     t_fqdl0 = time.monotonic()
     with ThreadPoolExecutor(max_workers=min(6, max(1, len(rows)))) as ex:
         fq_res = list(ex.map(lambda r: (r["library_layout"], *download_run_fastqs(r["run_accession"], r["library_layout"], r.get("fastq_ftp", ""), fq_dir / r["run_accession"], threads=max(4, min(12, threads // max(1, min(6, len(rows))))))), rows))
@@ -1813,26 +1946,6 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
         else:
             se_files.append(fqs[0])
     fq_dl_s = time.monotonic() - t_fqdl0
-
-    # Arm 1: MetaLoop native Logan unitig route (full GTDB-r220 Sylph production catalog + functional + SameStr)
-    eff_tax_db = str(syldb) if syldb.is_file() else None
-    lg_out = work / "metaloop_logan"
-    lg_out.mkdir(parents=True, exist_ok=True)
-    t0 = time.monotonic()
-    run_metaloop_galaxy(
-        mode="shotgun",
-        reads=u_files,
-        read_ids=sids,
-        taxonomy_db=eff_tax_db,
-        logan_mode="logan_only",
-        adaptive_stop=False,
-        threads=threads,
-        state_dir=lg_out / "state",
-        out_abundance=lg_out / "abundance.tsv",
-        out_taxonomy=lg_out / "taxonomy.tsv",
-        out_report=lg_out / "report.html",
-    )
-    lg_compute_s = time.monotonic() - t0
 
     # Arm 2: MetaLoop full-depth reads route (--logan-mode off --max-byte-fraction 1.0)
     rw_out = work / "metaloop_reads"
@@ -1917,11 +2030,8 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
         )
     rw_compute_s = time.monotonic() - t0
 
-    # Arm 3: Independent Sylph GTDB-r220 on raw reads + prototype Sylph GTDB-r220 on multiplicity-weighted Logan unitigs
+    # Arm 3a: Independent Sylph GTDB-r220 on raw reads
     sylph_reads_tsv = work / "sylph_reads.tsv"
-    sylph_logan_tsv = work / "sylph_logan.tsv"
-    sid_by_acc = {r["run_accession"]: r["sample_id"] for r in rows}
-
     t0 = time.monotonic()
     if syldb.is_file():
         if lay == "PAIRED":
@@ -1936,71 +2046,7 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
                 check=True, capture_output=True, text=True,
             )
     syl_rw_s = time.monotonic() - t0
-    # Free staged raw FASTQs from /dev/shm before expanding weighted Logan unitig FASTAs
     shutil.rmtree(fq_dir, ignore_errors=True)
-
-    def _write_raw_logan_weighted_fa(uz_path: Path, dst_fa: Path, r_row: dict[str, str], max_copies: int = 128) -> int:
-        mates_r = 2.0 if (r_row.get("library_layout") or "PAIRED").upper() == "PAIRED" else 1.0
-        rc_r = int(r_row.get("read_count") or 0)
-        bc_r = int(r_row.get("base_count") or 0)
-        rlen_r = max(31.0, (bc_r / (rc_r * mates_r))) if (rc_r > 0 and bc_r > 0) else 125.0
-        eff_kpb = max(0.05, max(1.0, rlen_r - 30.0) / rlen_r)
-        ka_re = re.compile(r"\b(?:ka|km):f:([0-9.]+)")
-        kc_re = re.compile(r"\b(?:KC|kc):i:([0-9]+)")
-        proc = subprocess.Popen(["zstd", "-dc", str(uz_path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        assert proc.stdout is not None
-        n_w = 0
-        cur_hdr = ""
-        seq_parts: list[str] = []
-        uid = 0
-        with open(dst_fa, "w", encoding="utf-8") as fo:
-            def _emit(hdr_s: str, seq_s: str) -> None:
-                nonlocal n_w, uid
-                if len(seq_s) < 31:
-                    return
-                m_ka = ka_re.search(hdr_s)
-                if m_ka:
-                    ka_v = max(1.0, float(m_ka.group(1)))
-                else:
-                    m_kc = kc_re.search(hdr_s)
-                    ka_v = max(1.0, float(m_kc.group(1)) / max(1.0, len(seq_s) - 30.0)) if m_kc else 2.0
-                copies = min(max_copies, max(1, int(round(ka_v / eff_kpb))))
-                for ci in range(copies):
-                    fo.write(f">u{uid}_c{ci}\n{seq_s}\n")
-                    n_w += 1
-                uid += 1
-
-            for ln in proc.stdout:
-                if ln.startswith(">"):
-                    if cur_hdr:
-                        _emit(cur_hdr, "".join(seq_parts))
-                    cur_hdr = ln.strip()
-                    seq_parts = []
-                else:
-                    st = ln.strip()
-                    if st:
-                        seq_parts.append(st)
-            if cur_hdr:
-                _emit(cur_hdr, "".join(seq_parts))
-        proc.stdout.close()
-        proc.wait()
-        return n_w
-
-    t0 = time.monotonic()
-    if syldb.is_file():
-        with ThreadPoolExecutor(max_workers=min(8, max(1, len(rows)))) as ex:
-            def _prep_w(pair_ru: tuple[dict[str, str], Path]) -> Path:
-                r_item, uz_item = pair_ru
-                wfa = w_u_dir / f"{r_item['run_accession']}.weighted.fa"
-                _write_raw_logan_weighted_fa(uz_item, wfa, r_item)
-                return wfa
-            w_u_files = list(ex.map(_prep_w, zip(rows, u_files)))
-        subprocess.run(
-            ["sylph", "profile", str(syldb), "-r", *[str(p) for p in w_u_files], "-t", str(threads), "-o", str(sylph_logan_tsv)],
-            check=True, capture_output=True, text=True,
-        )
-    syl_lg_s = time.monotonic() - t0
-    shutil.rmtree(w_u_dir, ignore_errors=True)
 
     def _load_metaloop_arm_profile(arm_dir: Path) -> dict[str, dict[str, float]]:
         long_tsv = arm_dir / "state" / "shotgun_taxonomy_long.tsv"
@@ -2010,7 +2056,12 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
                 return parse_sylph_tsv(long_tsv, sample_id_map=sid_by_acc)
         return parse_metaloop_taxonomy_tsv(arm_dir / "abundance.tsv")
 
-    prof_ml_lg = _load_metaloop_arm_profile(lg_out)
+    if lg_chunk_dirs:
+        prof_ml_lg = {}
+        for cd_i in lg_chunk_dirs:
+            prof_ml_lg.update(_load_metaloop_arm_profile(cd_i))
+    else:
+        prof_ml_lg = _load_metaloop_arm_profile(lg_out)
     if rw_sample_dirs:
         prof_ml_rw = {}
         for sd_i in rw_sample_dirs:
