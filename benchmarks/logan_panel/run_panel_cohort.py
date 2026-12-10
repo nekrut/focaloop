@@ -1346,6 +1346,8 @@ def run_variants_cohort(cohort_id: str, work: Path, shared: Path, out_json: Path
         t_rw["download_wall_s"] = round(fq_dl_s, 3)
         t_rw["input_bytes"] = int(fq_b)
         subprocess.run(["bcftools", "index", "-f", "-t", str(rw_dir / "calls.vcf.gz")], check=True)
+        # Free ~60 GiB of staged WGS FASTQs now that both read-based arms have completed
+        shutil.rmtree(work / "fq", ignore_errors=True)
 
         # Also re-run Arm 1 Logan against full_ref2 + --targets-bed chr20_22.bed so decoy chromosomes chr1-19 absorb off-target paralog unitigs!
         lg_full_dir = work / "logan_fullref"
@@ -1368,10 +1370,11 @@ def run_variants_cohort(cohort_id: str, work: Path, shared: Path, out_json: Path
 
         # Score all VCFs against GIAB v4.2.1 chr20-22 using rtg vcfeval (if mounted) + normalized allele+GT scoring
         rtg_bin = Path("/mnt/vgp_inputs/v051_inputs/eval_tools_env/bin/rtg")
+        rtg_env = {**os.environ, "RTG_MEM": "24G"}
         sdf_dir = work / "ref_sdf"
         has_rtg = rtg_bin.is_file()
         if has_rtg:
-            subprocess.run([str(rtg_bin), "format", "-o", str(sdf_dir), str(sub_ref)], capture_output=True, check=True)
+            subprocess.run([str(rtg_bin), "format", "-o", str(sdf_dir), str(sub_ref)], capture_output=True, check=True, env=rtg_env)
 
         def _score_giab_vcf(cand_vcf: Path, tag: str) -> dict[str, Any]:
             # Normalize sample name and filter to chr20-22
@@ -1393,7 +1396,7 @@ def run_variants_cohort(cohort_id: str, work: Path, shared: Path, out_json: Path
                 rc_rtg = subprocess.run(
                     [str(rtg_bin), "vcfeval", "-b", str(truth_vcf_sub), "-c", str(norm_v), "-e", str(truth_bed_sub),
                      "-t", str(sdf_dir), "-T", str(min(16, threads)), "-o", str(eval_d)],
-                    capture_output=True, text=True,
+                    capture_output=True, text=True, env=rtg_env,
                 )
                 if rc_rtg.returncode == 0 and (eval_d / "summary.txt").is_file():
                     res_d["rtg_vcfeval_all_summary"] = (eval_d / "summary.txt").read_text()
@@ -1821,8 +1824,17 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
     t0 = time.monotonic()
     rw_sample_dirs: list[Path] = []
     if len(sids) > 1:
-        # Run per-sample isolated subprocesses (max 3 concurrent so 3 x 14 GiB syldb <= 42 GiB RAM)
-        n_par = min(3, len(sids))
+        # Run per-sample isolated subprocesses, capping concurrency by MemAvailable (each loads ~14 GiB syldb -> ~18 GiB RSS)
+        avail_meta_b = 0
+        try:
+            for ln in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+                if ln.startswith("MemAvailable:"):
+                    avail_meta_b = int(ln.split()[1]) * 1024
+                    break
+        except Exception:
+            avail_meta_b = 0
+        ram_cap_meta = max(1, int((avail_meta_b * 0.65) // (18 << 30))) if avail_meta_b > 0 else 3
+        n_par = min(3, len(sids), ram_cap_meta)
         per_thr = max(4, threads // n_par)
 
         def _run_one_meta_read_sample(idx_s: int) -> Path:
@@ -1908,6 +1920,8 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
                 check=True, capture_output=True, text=True,
             )
     syl_rw_s = time.monotonic() - t0
+    # Free staged raw FASTQs from /dev/shm before expanding weighted Logan unitig FASTAs
+    shutil.rmtree(fq_dir, ignore_errors=True)
 
     def _write_raw_logan_weighted_fa(uz_path: Path, dst_fa: Path, r_row: dict[str, str], max_copies: int = 128) -> int:
         mates_r = 2.0 if (r_row.get("library_layout") or "PAIRED").upper() == "PAIRED" else 1.0
@@ -1970,6 +1984,7 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
             check=True, capture_output=True, text=True,
         )
     syl_lg_s = time.monotonic() - t0
+    shutil.rmtree(w_u_dir, ignore_errors=True)
 
     def _load_metaloop_arm_profile(arm_dir: Path) -> dict[str, dict[str, float]]:
         long_tsv = arm_dir / "state" / "shotgun_taxonomy_long.tsv"
