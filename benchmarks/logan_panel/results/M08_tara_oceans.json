@@ -1,0 +1,172 @@
+{
+ "cohort_id": "M08_tara_oceans",
+ "provenance": {
+  "focaloop_commit": "5c6a0748d2dcd7ccb550bc01e6a2d71df465a4df",
+  "focaloop_core_commit": "8408fe034ae8c73da5524cd24bc01ebfb73349de",
+  "container_image": "ghcr.io/nekrut/focaloop:0.5.4",
+  "container_digest": "sha256:b5491dfdbb2770f85164f34ed3c45ddeeeef8855e0c0d5952ced46b97fecc285",
+  "vm_flavor": "m3.2xl",
+  "vm_hostname": "focaloops-3",
+  "vcpus": 64,
+  "ram_gib": 245.8,
+  "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39",
+  "timestamp_utc": "2026-12-10T11:48:47Z",
+  "arm_metrics": {
+   "metaloop_logan": {
+    "download_wall_s": 32.104,
+    "compute_wall_s": 10766.18,
+    "total_wall_s": 10798.284,
+    "input_bytes": 11103969851
+   },
+   "metaloop_reads": {
+    "download_wall_s": 251.921,
+    "compute_wall_s": 29519.389,
+    "total_wall_s": 29771.31,
+    "input_bytes": 78427329736
+   },
+   "independent_sylph_reads": {
+    "download_wall_s": 251.921,
+    "compute_wall_s": 161.322,
+    "total_wall_s": 413.243,
+    "input_bytes": 78427329736
+   },
+   "prototype_sylph_logan": {
+    "download_wall_s": 32.104,
+    "compute_wall_s": 4375.661,
+    "total_wall_s": 4407.764,
+    "input_bytes": 11103969851
+   }
+  }
+ },
+ "n_samples": 5,
+ "concordance": {
+  "metaloop_logan_vs_metaloop_reads": {
+   "samples_compared": 5,
+   "species_jaccard_median": 0.1742,
+   "metaloop_logan_precision_vs_metaloop_reads_median": 0.9805,
+   "metaloop_logan_recall_of_metaloop_reads_median": 0.1748,
+   "l1_error_pct_median": 105.44,
+   "bray_curtis_dissimilarity_median": 0.5324,
+   "spearman_r_median": 0.5348,
+   "lowest_metaloop_reads_pct_detected_median": 0.0145,
+   "recall_by_metaloop_reads_abundance_tier": {
+    "lt_0.1pct": {
+     "detected": 236,
+     "total": 3998,
+     "recall": 0.059
+    },
+    "0.1_to_0.5pct": {
+     "detected": 476,
+     "total": 936,
+     "recall": 0.5085
+    },
+    "0.5_to_2pct": {
+     "detected": 85,
+     "total": 93,
+     "recall": 0.914
+    },
+    "ge_2pct": {
+     "detected": 21,
+     "total": 21,
+     "recall": 1.0
+    }
+   }
+  },
+  "metaloop_logan_vs_sylph_reads": {
+   "samples_compared": 5,
+   "species_jaccard_median": 0.1736,
+   "metaloop_logan_precision_vs_sylph_reads_median": 0.9805,
+   "metaloop_logan_recall_of_sylph_reads_median": 0.1742,
+   "l1_error_pct_median": 105.135,
+   "bray_curtis_dissimilarity_median": 0.5307,
+   "spearman_r_median": 0.5341,
+   "lowest_sylph_reads_pct_detected_median": 0.0146,
+   "recall_by_sylph_reads_abundance_tier": {
+    "lt_0.1pct": {
+     "detected": 236,
+     "total": 4001,
+     "recall": 0.059
+    },
+    "0.1_to_0.5pct": {
+     "detected": 474,
+     "total": 938,
+     "recall": 0.5053
+    },
+    "0.5_to_2pct": {
+     "detected": 87,
+     "total": 95,
+     "recall": 0.9158
+    },
+    "ge_2pct": {
+     "detected": 21,
+     "total": 21,
+     "recall": 1.0
+    }
+   }
+  },
+  "metaloop_reads_vs_sylph_reads": {
+   "samples_compared": 5,
+   "species_jaccard_median": 0.9869,
+   "metaloop_reads_precision_vs_sylph_reads_median": 0.9923,
+   "metaloop_reads_recall_of_sylph_reads_median": 0.9919,
+   "l1_error_pct_median": 1.473,
+   "bray_curtis_dissimilarity_median": 0.0074,
+   "spearman_r_median": 0.9911,
+   "lowest_sylph_reads_pct_detected_median": 0.01,
+   "recall_by_sylph_reads_abundance_tier": {
+    "lt_0.1pct": {
+     "detected": 3958,
+     "total": 4001,
+     "recall": 0.9893
+    },
+    "0.1_to_0.5pct": {
+     "detected": 936,
+     "total": 938,
+     "recall": 0.9979
+    },
+    "0.5_to_2pct": {
+     "detected": 95,
+     "total": 95,
+     "recall": 1.0
+    },
+    "ge_2pct": {
+     "detected": 21,
+     "total": 21,
+     "recall": 1.0
+    }
+   }
+  },
+  "sylph_logan_vs_sylph_reads": {
+   "samples_compared": 5,
+   "species_jaccard_median": 0.1724,
+   "sylph_logan_precision_vs_sylph_reads_median": 0.9804,
+   "sylph_logan_recall_of_sylph_reads_median": 0.173,
+   "l1_error_pct_median": 105.14,
+   "bray_curtis_dissimilarity_median": 0.5308,
+   "spearman_r_median": 0.5334,
+   "lowest_sylph_reads_pct_detected_median": 0.0146,
+   "recall_by_sylph_reads_abundance_tier": {
+    "lt_0.1pct": {
+     "detected": 235,
+     "total": 4001,
+     "recall": 0.0587
+    },
+    "0.1_to_0.5pct": {
+     "detected": 474,
+     "total": 938,
+     "recall": 0.5053
+    },
+    "0.5_to_2pct": {
+     "detected": 87,
+     "total": 95,
+     "recall": 0.9158
+    },
+    "ge_2pct": {
+     "detected": 21,
+     "total": 21,
+     "recall": 1.0
+    }
+   }
+  }
+ }
+}
