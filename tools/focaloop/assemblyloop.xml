@@ -113,6 +113,8 @@ focaloop assemblyloop
             #for $u in $advanced_options.ul_reads_opt
                 '$u'
             #end for
+            --ul-min-len $advanced_options.ul_min_len
+            --max-ul-cov $advanced_options.max_ul_cov
         #end if
     #end if
     --hic-preset '$advanced_options.hic_preset'
@@ -246,7 +248,9 @@ focaloop assemblyloop
             <param name="sample_name_override" type="text" value="" optional="true" label="Custom sample or specimen identifier (optional)" help="Leave empty to derive a clean identifier automatically from your input dataset or SRA accession.">
                 <validator type="regex" message="Use letters, digits, underscores, dots, or hyphens only">^[A-Za-z0-9_.-]*$</validator>
             </param>
-            <param name="ul_reads_opt" argument="--ul-reads" type="data" format="fastqsanger,fastqsanger.gz,fastq,fastq.gz,fasta,fasta.gz" multiple="true" optional="true" label="Optional Ultra-Long ONT reads for residual-span gap closing" help="Streamed against 31-mer flank baits around unresolved scaffold gaps when gap closing is enabled."/>
+            <param name="ul_reads_opt" argument="--ul-reads" type="data" format="fastqsanger,fastqsanger.gz,fastq,fastq.gz,fasta,fasta.gz" multiple="true" optional="true" label="Optional Ultra-Long ONT reads for hybrid T2T assembly and gap closing" help="Automatically filtered to ultra-long reads (&gt;=50 kb by default), depth-capped under automatic budget, and integrated into Stage-1 hifiasm --ul string-graph resolution plus residual scaffold gap closing."/>
+            <param argument="--ul-min-len" type="integer" value="50000" min="0" max="500000" label="Minimum Ultra-Long ONT read length (bp)" help="Drops shorter ONT fragments before Stage-1 hifiasm --ul graph integration so alignment focuses on repeat-spanning ultra-long reads."/>
+            <param argument="--max-ul-cov" type="float" value="35.0" min="5.0" max="200.0" label="Ultra-Long ONT coverage cap under automatic budget" help="Uniform-hash target coverage ceiling for post-length-filtered Ultra-Long ONT reads passed to Stage-1 hifiasm --ul."/>
             <param argument="--enable-gap-closing" type="boolean" truevalue="--enable-gap-closing" falsevalue="--disable-gap-closing" checked="false" label="Enable consensus-verified scaffold gap closing" help="When enabled alongside Ultra-Long ONT or supplemental long reads, streams reads against 31-mer gap-flank baits to bridge unresolved scaffold gaps."/>
             <param argument="--hic-preset" type="select" label="Hi-C restriction chemistry" help="Automatic detects filled-in ligation junctions directly from initial Hi-C read sequences.">
                 <option value="auto" selected="true">Automatic (detect enzyme chemistry from read sequences)</option>
