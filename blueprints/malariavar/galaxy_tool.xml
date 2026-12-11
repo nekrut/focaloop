@@ -1,7 +1,7 @@
 <tool id="focaloop_malariavar" name="Focaloop MalariaVar Plasmodium variation and drug-resistance loop" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
     <description>focused .crai CRAM range surveillance and host-depleted SRA streaming for WHO DRMs, CNVs, hrp2/3 and F_WS</description>
     <macros>
-        <token name="@TOOL_VERSION@">0.5.4</token>
+        <token name="@TOOL_VERSION@">0.5.5</token>
         <token name="@VERSION_SUFFIX@">0</token>
         <token name="@PROFILE@">25.0</token>
     </macros>

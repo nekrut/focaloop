@@ -2,8 +2,8 @@
 """Containerized Jetstream2 runner for the 30-cohort Logan-versus-reads panel.
 
 Runs inside ``ghcr.io/nekrut/focaloop:0.5.4`` with ``/repo`` mounted to the fixed
-Focaloop branch, ``/dev/shm/logan_panel_work`` for local RAM scratch (deleted as soon
-as ``results/<cohort_id>.json`` is written), and ``/mnt/vgp_work/logan_panel_shared``
+Focaloop branch, a local ``--work-root`` directory for ephemeral RAM scratch (deleted as soon
+as ``results/<cohort_id>.json`` is written), and ``--shared-dir``
 for shared read-only reference assemblies and truth sets.
 """
 from __future__ import annotations
@@ -2122,8 +2122,8 @@ def run_metagenomics_cohort(cohort_id: str, work: Path, shared: Path, out_json: 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cohort", required=True, help="cohort ID from benchmarks/logan_panel/panel.yaml")
-    ap.add_argument("--work-root", type=Path, default=Path("/dev/shm/logan_panel_work"))
-    ap.add_argument("--shared-dir", type=Path, default=Path("/mnt/vgp_work/logan_panel_shared"))
+    ap.add_argument("--work-root", type=Path, default=Path("./logan_panel_work"))
+    ap.add_argument("--shared-dir", type=Path, default=Path("./logan_panel_shared"))
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--threads", type=int, default=32)
     ap.add_argument("--vm-flavor", default="m3.2xl")

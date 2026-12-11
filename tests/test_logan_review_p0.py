@@ -499,3 +499,32 @@ def test_p0_4_forbid_mixed_logan_and_raw_cohorts(tmp_path: Path) -> None:
         logan_mod.probe_logan_runs = orig_probe
 
 
+def test_p2_13_expressionloop_zoom_disabled_by_default_and_opt_in() -> None:
+    import inspect
+    from focaloop.cli import build_parser
+    from focaloop.panexpr.loop import LoopConfig
+    from focaloop.runners_expression import run_expressionloop_galaxy
+
+    assert LoopConfig(contrast=["condition", "treated", "control"]).zoom is False
+    sig = inspect.signature(run_expressionloop_galaxy)
+    assert sig.parameters["enable_zoom"].default is False
+
+    parser = build_parser()
+    base_args = [
+        "expressionloop",
+        "--manifest", "m.tsv",
+        "--state-dir", "st",
+        "--out-de", "de.tsv",
+        "--out-report", "rep.html",
+    ]
+    a_def = parser.parse_args(base_args)
+    assert a_def.no_zoom is True
+    a_opt = parser.parse_args([*base_args, "--enable-zoom"])
+    assert a_opt.no_zoom is False
+    a_opt2 = parser.parse_args([*base_args, "--zoom"])
+    assert a_opt2.no_zoom is False
+    a_off = parser.parse_args([*base_args, "--enable-zoom", "--disable-zoom"])
+    assert a_off.no_zoom is True
+
+
+

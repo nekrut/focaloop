@@ -1736,7 +1736,7 @@ def run_expressionloop_galaxy(
     delta_lfc_stop: float = 0.05,
     min_mapped_per_sample: int | None = None,
     max_mapped_per_sample: int | None = None,
-    enable_zoom: bool = True,
+    enable_zoom: bool = False,
     enable_abundant_filter: bool = True,
     filter_mode: str = "auto",
     threads: int = 8,

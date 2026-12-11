@@ -1,4 +1,4 @@
-# Pinned conda environment for Focaloop 0.5.4 (ghcr.io/nekrut/focaloop:0.5.4 / focaloop_0.5.4.sif)
+# Pinned conda environment for Focaloop 0.5.5 (ghcr.io/nekrut/focaloop:0.5.5 / focaloop_0.5.5.sif)
 # See DATA_LICENSES.md for upstream licenses (LicenseRef-Mixed-MIT-GPL-CCBY-NC).
 name: focaloop
 channels:

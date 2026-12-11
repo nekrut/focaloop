@@ -57,7 +57,7 @@ def test_macros_conda_pins_external_requirements_and_decision_a4() -> None:
     root = ET.parse(macros_path).getroot()
 
     tokens = {t.attrib.get("name"): (t.text or "").strip() for t in root.findall("./token")}
-    assert tokens.get("@TOOL_VERSION@") == "0.5.4"
+    assert tokens.get("@TOOL_VERSION@") == "0.5.5"
     assert tokens.get("@VERSION_SUFFIX@") == "0"
 
     # 1. Nonexistent xsra package and stale pins eliminated across macros.xml and all 8 wrappers
@@ -79,7 +79,7 @@ def test_macros_conda_pins_external_requirements_and_decision_a4() -> None:
 
     # Container-built packages whose Bioconda release versions are pinned explicitly
     container_built_bioconda_pins = {
-        "focaloop": "0.5.4",
+        "focaloop": "0.5.5",
         "hifiasm": "0.25.0",
         "compleasm": "0.2.10",
         "kallisto": "0.51.1",

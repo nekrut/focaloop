@@ -2,9 +2,9 @@ Bootstrap: docker
 From: ubuntu:24.04
 Stage: xsra_builder
 
-# Standalone multi-stage Apptainer definition for Focaloop 0.5.4 (usegalaxy.org / CVMFS ready).
+# Standalone multi-stage Apptainer definition for Focaloop 0.5.5 (usegalaxy.org / CVMFS ready).
 # Build from repository root with zero host-staged dependencies:
-#   APPTAINER_TMPDIR=/tmp apptainer build focaloop_0.5.4.sif container/Apptainer.def
+#   APPTAINER_TMPDIR=/tmp apptainer build focaloop_0.5.5.sif container/Apptainer.def
 # Licensing: LicenseRef-Mixed-MIT-GPL-CCBY-NC (see DATA_LICENSES.md).
 
 %post
@@ -35,7 +35,7 @@ Stage: runtime
 
 %labels
     Title focaloop
-    Version 0.5.4
+    Version 0.5.5
     Description Stateful streaming genomics tools for ExpressionLoop, VariationLoop, GeneLoop, AssemblyLoop, ChromatinLoop, MetaLoop, and Focaloop Query (see DATA_LICENSES.md)
     Source https://github.com/nekrut/focaloop
     License LicenseRef-Mixed-MIT-GPL-CCBY-NC
@@ -133,7 +133,7 @@ Stage: runtime
     unpack_weights "https://bioinf.uni-greifswald.de/bioinf/tiberius/models/chlorophyta.tar.gz" "chlorophyta_weights"
     unpack_weights "https://bioinf.uni-greifswald.de/bioinf/tiberius/models/diatoms_unmasked.tar.gz" "diatoms_weights"
 
-    # Install Focaloop 0.5.4 and precompile all portable (-msse4.2 -mpopcnt) C99/OpenMP binaries and libs
+    # Install Focaloop 0.5.5 and precompile all portable (-msse4.2 -mpopcnt) C99/OpenMP binaries and libs
     mkdir -p /opt/focaloop/native_cache
     (cd /opt/focaloop/src && FOCALOOP_PORTABLE_ISA=1 make install-native PREFIX=/opt/conda PYTHON=python)
     python -m pip install --no-deps --no-cache-dir /opt/focaloop/src

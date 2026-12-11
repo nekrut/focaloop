@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install a dedicated Galaxy 25.0 server for focaloop 0.5.4.
+# Install a dedicated Galaxy 25.0 server for focaloop 0.5.5.
 #   GALAXY_ROOT=/srv/galaxy-focaloop galaxy/setup_galaxy25.sh
 #   GALAXY_ROOT=$HOME/galaxy-focaloop GALAXY_ADMIN_EMAIL=you@example.org galaxy/setup_galaxy25.sh
 # Requires: git, python3 >= 3.10, apptainer >= 1.2, outbound HTTPS.

@@ -334,3 +334,180 @@ def test_assemblyloop_stage1_ul_filtering_and_graph_bridging(tmp_path: Path, mon
     assert "ul_stage1_enabled\tTrue" in sum_txt
     assert "ul_stage1_short_discarded\t5" in sum_txt
     assert "ul_stage1_kept_reads\t3" in sum_txt
+
+
+def test_compleasm_readonly_db_overlay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read-only CVMFS/container compleasm_db mounts succeed via writable work_dir symlink overlay."""
+    from focaloop.runners_assemblyloop import _run_compleasm_if_available
+
+    ro_db = tmp_path / "ro_compleasm_db"
+    lin_dir = ro_db / "mammalia_odb12"
+    lin_dir.mkdir(parents=True)
+    (lin_dir / "hmms").mkdir()
+    hash_file = ro_db / "file_versions.tsv.hash"
+    hash_file.write_text("deadbeef\n", encoding="utf-8")
+    (ro_db / "file_versions.tsv").write_text("mammalia_odb12\t1\n", encoding="utf-8")
+
+    fake_bin_dir = tmp_path / "bin"
+    fake_bin_dir.mkdir()
+    fake_compleasm = fake_bin_dir / "compleasm"
+    fake_compleasm.write_text(
+        "#!/usr/bin/env python3\n"
+        "import pathlib, sys\n"
+        "args = sys.argv[1:]\n"
+        "out_d = pathlib.Path(args[args.index('-o') + 1])\n"
+        "lib_d = pathlib.Path(args[args.index('-L') + 1])\n"
+        "lin = args[args.index('-l') + 1]\n"
+        "# Reproduce upstream compleasm opening file_versions.tsv.hash for write\n"
+        "with open(lib_d / 'file_versions.tsv.hash', 'a', encoding='utf-8') as fh:\n"
+        "    fh.write('')\n"
+        "assert (lib_d / lin).is_dir()\n"
+        "(out_d / lin).mkdir(parents=True, exist_ok=True)\n"
+        "(out_d / 'summary.txt').write_text('S:98.50%, 985\\nD:0.50%, 5\\nF:0.50%, 5\\nM:0.50%, 5\\nN:1000\\n')\n"
+        "(out_d / lin / 'full_table.tsv').write_text('#Busco id\\tStatus\\tSequence\\nB1\\tSingle\\tctg1\\n')\n",
+        encoding="utf-8",
+    )
+    fake_compleasm.chmod(0o755)
+    asm_fa = tmp_path / "asm.fa"
+    asm_fa.write_text(">ctg1\n" + ("ACGT" * 500) + "\n", encoding="ascii")
+    work_d = tmp_path / "work"
+    work_d.mkdir()
+
+    hash_file.chmod(0o444)
+    ro_db.chmod(0o555)
+    try:
+        monkeypatch.setenv("FOCALOOP_COMPLEASM_DB", str(ro_db))
+        monkeypatch.setenv("PATH", f"{fake_bin_dir}:{os.environ.get('PATH', '')}")
+        stats, per_ctg, ft, status = _run_compleasm_if_available(
+            asm_fa, "mammalia_odb12", threads=2, work_dir=work_d, genome_size_bp=2_650_000_000
+        )
+        assert status == "OK(mammalia_odb12)"
+        assert stats is not None and float(stats["S"]) == 98.5
+        assert per_ctg.get("ctg1") == 1 and ft is not None and ft.is_file()
+    finally:
+        ro_db.chmod(0o755)
+        hash_file.chmod(0o644)
+
+
+def test_assemblyloop_resume_state_late_hic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Late-arriving Hi-C on --resume-state scaffolds saved primary contigs with YaHS --no-contig-ec and emits Pretext."""
+    from focaloop.engine import STATE_META
+
+    monkeypatch.setenv("FOCALOOP_ALLOW_TOY_FALLBACK", "1")
+    rng = random.Random(20261211)
+
+    def _rand_unique_seq(n: int) -> str:
+        return "".join(rng.choices("ACGT", k=n))
+
+    ctg_a = _rand_unique_seq(20_000)
+    ctg_b = _rand_unique_seq(18_000)
+
+    # Day 1: HiFi + Stage-1 UL contig-only run (two disjoint chromosome arms)
+    hifi_fq = tmp_path / "day1_hifi.fq"
+    with open(hifi_fq, "w", encoding="ascii") as fh:
+        for i in range(3):
+            fh.write(f"@hf_a_{i}\n{ctg_a}\n+\n{'I' * len(ctg_a)}\n")
+            fh.write(f"@hf_b_{i}\n{ctg_b}\n+\n{'I' * len(ctg_b)}\n")
+
+    ul_fq = tmp_path / "day1_ul.fq"
+    with open(ul_fq, "w", encoding="ascii") as fu:
+        fu.write(f"@ul_a\n{ctg_a}\n+\n{'I' * len(ctg_a)}\n")
+
+    state_day1 = tmp_path / "day1.state.tar.zst"
+    prim_day1 = tmp_path / "day1_primary.fa"
+    org_day1 = tmp_path / "day1_org.fa"
+    rc1 = cli_main([
+        "assemblyloop",
+        "--sample-name", "eprz_late_hic",
+        "--tech", "hifi",
+        "--mode", "primary_alt",
+        "--genome-size-bp", "38000",
+        "--long-reads", str(hifi_fq),
+        "--ul-reads", str(ul_fq),
+        "--ul-min-len", "18000",
+        "--compleasm-lineage", "none",
+        "--state-dir", str(tmp_path / "sdir_day1"),
+        "--state-archive", str(state_day1),
+        "--out-primary", str(prim_day1),
+        "--out-haplotypes-dir", str(tmp_path / "haps_day1"),
+        "--out-organelle", str(org_day1),
+        "--out-pretext-dir", str(tmp_path / "pre_day1"),
+        "--out-summary", str(tmp_path / "sum_day1.tsv"),
+        "--out-report", str(tmp_path / "rep_day1.html"),
+    ])
+    assert rc1 == 0
+    recs_day1 = read_fasta(prim_day1)
+    assert len(recs_day1) == 2
+
+    # Inject a pre-extracted mitogenome into Day-1 state archive to verify Day-2 late-Hi-C resume preserves it
+    sdir_d1 = tmp_path / "sdir_day1"
+    (sdir_d1 / "organelle.fa").write_text(">mt_circular\n" + _rand_unique_seq(16_000) + "\n", encoding="ascii")
+    from focaloop.archive import pack_state
+
+    pack_state(sdir_d1, state_day1)
+
+    # Day 2: Late-arriving paired-end Hi-C links the right end of ctg_a to the left end of ctg_b
+    def _revcomp(s: str) -> str:
+        return s.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+
+    hic_r1 = tmp_path / "day2_hic_R1.fq"
+    hic_r2 = tmp_path / "day2_hic_R2.fq"
+    with open(hic_r1, "w", encoding="ascii") as f1, open(hic_r2, "w", encoding="ascii") as f2:
+        pid = 0
+        # Intra-contig pairs across ctg_a and ctg_b
+        for s_body in (ctg_a, ctg_b):
+            for p1 in range(500, len(s_body) - 3000, 600):
+                p2 = min(len(s_body) - 200, p1 + 1800)
+                r1_s = s_body[p1 : p1 + 150]
+                r2_s = _revcomp(s_body[p2 - 150 : p2])
+                f1.write(f"@hic_{pid}/1\n{r1_s}\n+\n{'I' * 150}\n")
+                f2.write(f"@hic_{pid}/2\n{r2_s}\n+\n{'I' * 150}\n")
+                pid += 1
+        # Dense inter-contig proximity-ligation pairs linking tail of ctg_a to head of ctg_b
+        for off in range(0, 6000, 120):
+            pa = len(ctg_a) - 6500 + off
+            pb = 300 + (off % 5500)
+            r1_s = ctg_a[pa : pa + 150]
+            r2_s = _revcomp(ctg_b[pb : pb + 150])
+            for dup_shift in (0, 7):
+                r1_u = ctg_a[pa + dup_shift : pa + dup_shift + 150]
+                r2_u = _revcomp(ctg_b[pb + dup_shift : pb + dup_shift + 150])
+                f1.write(f"@hic_{pid}/1\n{r1_u}\n+\n{'I' * 150}\n")
+                f2.write(f"@hic_{pid}/2\n{r2_u}\n+\n{'I' * 150}\n")
+                pid += 1
+
+    prim_day2 = tmp_path / "day2_primary.fa"
+    org_day2 = tmp_path / "day2_org.fa"
+    pre_day2 = tmp_path / "pre_day2"
+    rep_day2 = tmp_path / "rep_day2.html"
+    sdir_day2 = tmp_path / "sdir_day2"
+    state_day2 = tmp_path / "day2.state.tar.zst"
+    rc2 = cli_main([
+        "assemblyloop",
+        "--sample-name", "eprz_late_hic",
+        "--resume-state", str(state_day1),
+        "--hic-r1", str(hic_r1),
+        "--hic-r2", str(hic_r2),
+        "--compleasm-lineage", "none",
+        "--state-dir", str(sdir_day2),
+        "--state-archive", str(state_day2),
+        "--out-primary", str(prim_day2),
+        "--out-haplotypes-dir", str(tmp_path / "haps_day2"),
+        "--out-organelle", str(org_day2),
+        "--out-pretext-dir", str(pre_day2),
+        "--out-summary", str(tmp_path / "sum_day2.tsv"),
+        "--out-report", str(rep_day2),
+    ])
+    assert rc2 == 0
+    meta2 = json.loads((sdir_day2 / STATE_META).read_text(encoding="utf-8"))
+    assert meta2["effective_mode"] == "resume_hic_primary_alt"
+    assert meta2["yahs_no_contig_ec"] is True
+    assert meta2["ul_stage1_preserved"] is True
+    assert meta2["organelle_status"] == "FOUND(1)"
+    assert org_day2.is_file() and org_day2.stat().st_size >= 15_000
+    assert (pre_day2 / "hap1.pretext").is_file()
+    assert len(meta2["hap1_waves"]) >= 1
+    recs_day2 = read_fasta(prim_day2)
+    assert len(recs_day2) <= len(recs_day1)
+    assert sum(len(s) for _, s, *_ in recs_day2) >= 38_000
+    assert "Resume Hi-C Phasing Note" in rep_day2.read_text(encoding="utf-8")

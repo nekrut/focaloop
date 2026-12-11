@@ -923,6 +923,12 @@ MetaLoop supports explicit mode-compatible Galaxy data-table selection (`kraken2
 **Instant follow-up comparisons with Focaloop Query**
 
 Multi-sample MetaLoop runs export a compressed `.focaloop.tar.zst` state bundle containing integer count partitions, taxonomic lineages, sample metadata, alpha and beta diversity summaries, marker-gene category counts, resistome calls, and strain-sharing events (also summarized in the HTML report). By default (`--no-bio-holdout`), primary association and diversity outputs use 100% of samples so full cohort power is preserved. Enabling **Hold out biological replicates for sequential confirmation** (`--enable-bio-holdout`) on cohorts with `n >= 6` biological replicates per arm (and per categorical design cell) reserves at least 2 biological replicates per arm (`>= 4` discovery replicates per arm) for independent `confirmed=true` validation in **Focaloop Query**, while smaller cohorts (`n < 6` per arm or design cell, or when `--enable-bio-holdout` is off) use a pre-discovery `90%`/`10%` within-sample technical read split (`technical_concordant`, never biological confirmation). Pass the saved state bundle into **Focaloop Query** to test new group comparisons, multivariable formulas, repeated-measures subject-blocked beta-diversity `PERMANOVA` models (`--subject-col`), or group-pair strain-sharing enrichment in seconds with zero new sequencing bytes transferred.
+
+-----
+
+**Logan unitig operating range for shotgun cohorts**
+
+When streaming public SRA/ENA shotgun runs via **Logan unitig streaming**, MetaLoop achieves high species and resistome precision (`92%-100%`) at `~7x-35x` smaller download footprint and full recall for community members above the `k=31`, `ka >= 2` unitig assembly threshold (typically **`>= 0.5%` relative abundance**, or down to `~0.12%` in deep libraries). Switch **Logan unitig streaming** to **Off** when your primary goal is profiling ultra-rare `< 0.1%` tail taxa.
     ]]></help>
     <expand macro="citations">
         <citation type="doi">10.1038/nmeth.3869</citation>

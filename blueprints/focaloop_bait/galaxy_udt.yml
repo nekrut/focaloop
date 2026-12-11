@@ -1,9 +1,9 @@
 class: GalaxyUserTool
 id: focaloop-bait
-version: "0.5.4"
+version: "0.5.5"
 name: Focaloop Stage-0 31-mer bait scanner
 description: Legacy prototype screening the first bytes of many FASTQ datasets or SRA/ENA runs for reads sharing canonical 31-mers with a query
-container: ghcr.io/nekrut/focaloop:0.5.4
+container: ghcr.io/nekrut/focaloop:0.5.5
 shell_command: |
   focaloop bait \
   --query-fasta '$(inputs.query.path)' \

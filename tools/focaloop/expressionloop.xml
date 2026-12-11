@@ -572,11 +572,11 @@ ${clean_key}${tab}${$tab.join($cells)}
                     <param argument="--max-mapped-per-sample" type="integer" min="0" value="0" label="Maximum mapped reads per sample (0 = unlimited)" help="Optional hard ceiling on mapped fragments per sample across raw-read waves."/>
                 </when>
             </conditional>
-            <param argument="--filter-mode" name="rescue_mode" type="select" label="Extra pass for borderline and low-count genes" help="Scans one extra read slice through a fast k-mer filter to boost borderline genes while skipping saturated housekeeping transcripts.">
-                <option value="auto" selected="true">Automatic (recommended)</option>
+            <param argument="--filter-mode" name="rescue_mode" type="select" label="Extra targeted zoom pass for borderline genes" help="Off (recommended) allocates 100% of the adaptive budget to uniform transcriptome-wide waves for maximum DE recall. Enable an extra targeted k-mer scan only when specifically enriching borderline transcripts.">
+                <option value="off" selected="true">Off (recommended: uniform global adaptive waves)</option>
+                <option value="auto">Automatic targeted zoom</option>
                 <option value="include">Target inclusion (borderline and low-count genes only)</option>
                 <option value="deplete">Abundant depletion (skip saturated transcripts)</option>
-                <option value="off">Off</option>
             </param>
             <param argument="--logan-mode" type="select" label="Logan unitig streaming (public SRA/ENA runs only)" help="Uses compact pre-assembled Logan unitig graphs (~15-35x smaller than raw FASTQ) when available for all public SRA/ENA runs.">
                 <option value="auto" selected="true">Automatic (use Logan unitigs when available, else stream raw reads)</option>
@@ -1008,6 +1008,7 @@ trt_2	treated	batch_2
 
 - **3 or more experimental groups:** Switch **Customize comparison groups or batch adjustment?** to **Yes** and select **Choose specific column or groups** for your primary pair, then pass the saved **State bundle** to **Focaloop Query** to test every additional pair in seconds.
 - **Sample names not matching collection elements:** Ensure `sample_id` in a History TSV/CSV matches the element identifiers in your Galaxy collection (or attach the metadata directly as a Galaxy `sample_sheet` collection and pick **Collection with attached sample sheet**).
+- **Logan unitig operating range (`k=31`):** Public SRA/ENA Logan unitig quantification achieves full differential-expression power on libraries with **read length `>= 45-50 bp`** (while automatically masking sub-threshold genes at `k-mer coverage <= 0.5` as `not_quantifiable_low_kmer_coverage`). For ultra-short legacy libraries (`< 40 bp`), switch **Logan unitig streaming** to **Off** to stream raw reads.
     ]]></help>
     <expand macro="citations">
         <citation type="doi">10.1093/bioinformatics/btad547</citation>

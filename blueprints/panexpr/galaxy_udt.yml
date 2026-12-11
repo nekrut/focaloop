@@ -1,9 +1,9 @@
 class: GalaxyUserTool
 id: focaloop-panexpr
-version: "0.5.4"
+version: "0.5.5"
 name: Focaloop PanExpr RNA-seq differential expression loop
 description: Legacy prototype 5-stage RNA-seq differential expression from SRA/ENA streams or FASTQs with multi-reference EM conditioning and 31-mer zoom
-container: ghcr.io/nekrut/focaloop:0.5.4
+container: ghcr.io/nekrut/focaloop:0.5.5
 shell_command: |
   focaloop panexpr \
   --manifest '$(inputs.manifest.path)' \

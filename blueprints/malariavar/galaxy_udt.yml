@@ -1,9 +1,9 @@
 class: GalaxyUserTool
 id: focaloop-malariavar
-version: "0.5.4"
+version: "0.5.5"
 name: Focaloop MalariaVar Plasmodium variation and drug-resistance loop
 description: Legacy prototype focused .crai CRAM HTTP range surveillance or raw SRA host-depleted streaming for WHO drug resistance, hrp2/3 deletions, CNVs and F_WS
-container: ghcr.io/nekrut/focaloop:0.5.4
+container: ghcr.io/nekrut/focaloop:0.5.5
 shell_command: |
   focaloop malariavar \
   --manifest '$(inputs.manifest.path)' \

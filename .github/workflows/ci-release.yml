@@ -47,7 +47,7 @@ jobs:
           python - <<'PY'
           import re, subprocess, yaml
           raw = open("packaging/bioconda/meta.yaml", encoding="utf-8").read()
-          rendered = re.sub(r"\{%.*?%\}", "", raw).replace("{{ name|lower }}", "focaloop").replace("{{ version }}", "0.5.4")
+          rendered = re.sub(r"\{%.*?%\}", "", raw).replace("{{ name|lower }}", "focaloop").replace("{{ version }}", "0.5.5")
           rendered = re.sub(r"\{\{.*?\}\}", "conda_macro", rendered)
           doc = yaml.safe_load(rendered)
           specs = []

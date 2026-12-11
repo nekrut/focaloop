@@ -55,7 +55,7 @@ class LoopConfig:
     wgs_bytes_per_iter: int = 4 * 1024 * 1024
     em_iters: int = 100
     length_offsets: bool = False
-    zoom: bool = True
+    zoom: bool = False
     zoom_extra_fraction: float = 0.01
     zoom_padj: tuple[float, float] = (0.002, 0.25)
     zoom_reads: tuple[float, float] = (5.0, 35.0)

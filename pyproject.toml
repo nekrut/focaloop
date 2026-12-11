@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "focaloop"
-version = "0.5.4"
+version = "0.5.5"
 description = "Adaptive streaming genomics suite across ExpressionLoop, VariationLoop, GeneLoop, AssemblyLoop, ChromatinLoop, MetaLoop, and Focaloop Query."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -2,7 +2,7 @@
 
 Focaloop's Python, C99/OpenMP, Galaxy XML, and shell source code is distributed strictly under the **MIT License** (see `LICENSE`). Starting with `v0.5.4`, the Python source distribution, built wheels, git source tree, and Bioconda packages contain **zero non-MIT data files** and carry the SPDX license identifier `MIT`.
 
-Compact optional biological reference panels for MetaLoop and AssemblyLoop (`~50 MiB` total) are distributed separately as an optional GitHub Release archive (`focaloop-data-v0.5.4.tar.zst`) fetched on demand via `focaloop fetch-data` or mounted via `FOCALOOP_DATA_DIR`. The standalone container image (`ghcr.io/nekrut/focaloop:0.5.4`) additionally bundles precompiled GPL and open-source bioinformatics tools alongside neural-network model weights and carries `LicenseRef-Mixed-MIT-GPL-CCBY-NC`.
+Compact optional biological reference panels for MetaLoop and AssemblyLoop (`~50 MiB` total) are distributed separately as an optional GitHub Release archive (`focaloop-data-v0.5.4.tar.zst`) fetched on demand via `focaloop fetch-data` or mounted via `FOCALOOP_DATA_DIR`. The standalone container image (`ghcr.io/nekrut/focaloop:0.5.5`) additionally bundles precompiled GPL and open-source bioinformatics tools alongside neural-network model weights and carries `LicenseRef-Mixed-MIT-GPL-CCBY-NC`.
 
 Every public-domain sequence snippet kept in the source tree, every member of the optional external data archive, and every compiled third-party executable in the standalone container is listed below with its SHA-256 checksum, upstream provenance, release version, and license terms.
 
@@ -39,7 +39,7 @@ The optional external reference archive `focaloop-data-v0.5.4.tar.zst` (SHA-256 
 
 ---
 
-## 3. Standalone Container Assets (`ghcr.io/nekrut/focaloop:0.5.4`)
+## 3. Standalone Container Assets (`ghcr.io/nekrut/focaloop:0.5.5`)
 
 The container image built from `container/Dockerfile` and `container/Apptainer.def` additionally bundles the following upstream software and model weights:
 

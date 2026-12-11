@@ -195,7 +195,7 @@ def _env_falsy(name: str) -> bool:
 
 
 def _effective_version(version: str | None = None) -> str:
-    return (version or __version__ or DATA_BUNDLE_VERSION).strip()
+    return (version or DATA_BUNDLE_VERSION).strip()
 
 
 def get_asset_spec(key_or_name: str) -> DataAssetSpec:

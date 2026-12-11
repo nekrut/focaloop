@@ -1,7 +1,7 @@
 <tool id="focaloop_legacy_query" name="Focaloop Query warm-state instant contrast and sub-cohort comparison (legacy prototype)" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
     <description>legacy prototype zero-network-byte follow-up contrast or sub-cohort F_ST guarded by HypothesisLedger</description>
     <macros>
-        <token name="@TOOL_VERSION@">0.5.4</token>
+        <token name="@TOOL_VERSION@">0.5.5</token>
         <token name="@VERSION_SUFFIX@">0</token>
         <token name="@PROFILE@">25.0</token>
     </macros>

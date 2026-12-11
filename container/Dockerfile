@@ -1,11 +1,11 @@
-# ghcr.io/nekrut/focaloop:0.5.4
+# ghcr.io/nekrut/focaloop:0.5.5
 #
 # Standalone multi-stage Docker build (no host-staged files required):
-#   docker build -f container/Dockerfile -t ghcr.io/nekrut/focaloop:0.5.4 .
+#   docker build -f container/Dockerfile -t ghcr.io/nekrut/focaloop:0.5.5 .
 # Convert to Apptainer/Singularity SIF for CVMFS/Galaxy:
-#   apptainer build focaloop_0.5.4.sif docker-daemon://ghcr.io/nekrut/focaloop:0.5.4
+#   apptainer build focaloop_0.5.5.sif docker-daemon://ghcr.io/nekrut/focaloop:0.5.5
 # Or build the SIF directly from container/Apptainer.def:
-#   apptainer build focaloop_0.5.4.sif container/Apptainer.def
+#   apptainer build focaloop_0.5.5.sif container/Apptainer.def
 #
 # Licensing: LicenseRef-Mixed-MIT-GPL-CCBY-NC (see DATA_LICENSES.md).
 
@@ -38,7 +38,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 FROM mambaorg/micromamba:2.0.5-ubuntu24.04
 
 LABEL org.opencontainers.image.title="focaloop" \
-      org.opencontainers.image.version="0.5.4" \
+      org.opencontainers.image.version="0.5.5" \
       org.opencontainers.image.description="Stateful streaming genomics tools for ExpressionLoop, VariationLoop, GeneLoop, AssemblyLoop, ChromatinLoop, MetaLoop, and Focaloop Query (see DATA_LICENSES.md)" \
       org.opencontainers.image.source="https://github.com/nekrut/focaloop" \
       org.opencontainers.image.licenses="LicenseRef-Mixed-MIT-GPL-CCBY-NC"
@@ -110,7 +110,7 @@ RUN set -eu; \
     unpack_weights "https://bioinf.uni-greifswald.de/bioinf/tiberius/models/chlorophyta.tar.gz" "chlorophyta_weights"; \
     unpack_weights "https://bioinf.uni-greifswald.de/bioinf/tiberius/models/diatoms_unmasked.tar.gz" "diatoms_weights"
 
-# Install Focaloop 0.5.4 and precompile all portable (-msse4.2 -mpopcnt) C99/OpenMP binaries and libs
+# Install Focaloop 0.5.5 and precompile all portable (-msse4.2 -mpopcnt) C99/OpenMP binaries and libs
 COPY --chown=$MAMBA_USER:$MAMBA_USER pyproject.toml MANIFEST.in LICENSE README.md DATA_LICENSES.md Makefile /opt/focaloop/src/
 COPY --chown=$MAMBA_USER:$MAMBA_USER DATA_LICENSES.md /opt/focaloop/DATA_LICENSES.md
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts /opt/focaloop/src/scripts

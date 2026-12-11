@@ -1,14 +1,14 @@
 # Zero-byte warm-state follow-up query over a saved focaloop_state.
 id: focaloop_query
 name: Focaloop warm-state contrast and F_ST query
-version: "0.5.4"
+version: "0.5.5"
 modality: query
 description: >-
   Answers a follow-up contrast (log2 fold change per group) or spatiotemporal
   Hudson F_ST question against a saved focaloop_state without streaming a single
   new byte. Every query is estimated on the discovery partition, re-tested on the
   reusable holdout, and charged against the HypothesisLedger alpha-wealth.
-container: ghcr.io/nekrut/focaloop:0.5.4
+container: ghcr.io/nekrut/focaloop:0.5.5
 regime_rules:
   - name: fst_when_alleles
     when: has_allele_counts == true

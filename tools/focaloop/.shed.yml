@@ -8,7 +8,7 @@ categories:
 - Metagenomics
 description: Adaptive streaming genomics tools for RNA-seq, variant calling, genome annotation, genome assembly, synteny alignability, chromatin analysis, metagenomics, and follow-up queries.
 long_description: |
-  Focaloop 0.5.4 unifies six adaptive streaming genomics engines — ExpressionLoop,
+  Focaloop 0.5.5 unifies six adaptive streaming genomics engines — ExpressionLoop,
   VariationLoop, GeneLoop, AssemblyLoop, ChromatinLoop, and MetaLoop — alongside
   Focaloop ChromAlign for chromosome-to-chromosome reference alignability and
   Focaloop Query for instant zero-network-byte follow-up contrasts, diversity
@@ -23,5 +23,5 @@ auto_tool_repositories:
   description_template: "Wrapper for {{ tool_name }}."
 suite:
   name: "suite_focaloop"
-  description: "Focaloop 0.5.4 suite across ExpressionLoop, VariationLoop, GeneLoop, AssemblyLoop, ChromAlign, ChromatinLoop, MetaLoop, and Focaloop Query."
+  description: "Focaloop 0.5.5 suite across ExpressionLoop, VariationLoop, GeneLoop, AssemblyLoop, ChromAlign, ChromatinLoop, MetaLoop, and Focaloop Query."
   type: repository_suite_definition

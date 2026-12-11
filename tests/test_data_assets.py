@@ -52,8 +52,8 @@ def _isolate_data_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("FOCALOOP_OFFLINE", "1")
     monkeypatch.setattr(da, "candidate_data_dirs", lambda version=None: [
         *([Path(da.os.environ["FOCALOOP_DATA_DIR"])] if da.os.environ.get("FOCALOOP_DATA_DIR") else []),
-        Path(da.os.environ["XDG_DATA_HOME"]) / "focaloop" / "data" / f"v{version or da.__version__}",
-        Path(da.os.environ["XDG_CACHE_HOME"]) / "focaloop" / "data" / f"v{version or da.__version__}",
+        Path(da.os.environ["XDG_DATA_HOME"]) / "focaloop" / "data" / f"v{version or da.DATA_BUNDLE_VERSION}",
+        Path(da.os.environ["XDG_CACHE_HOME"]) / "focaloop" / "data" / f"v{version or da.DATA_BUNDLE_VERSION}",
     ])
 
 
@@ -169,7 +169,7 @@ def test_on_demand_http_download_and_cli_fetch_data(tmp_path: Path, monkeypatch:
     # On-demand resolve downloads from GitHub release URL into XDG data cache
     resolved = da.resolve_data_asset(spec1.key)
     assert resolved is not None and resolved.read_bytes() == p1
-    assert seen_urls == [f"https://github.com/nekrut/focaloop/releases/download/v{da.__version__}/focaloop-data-v{da.__version__}.tar.zst"]
+    assert seen_urls == [f"https://github.com/nekrut/focaloop/releases/download/v{da.DATA_BUNDLE_VERSION}/focaloop-data-v{da.DATA_BUNDLE_VERSION}.tar.zst"]
 
     # Second call uses cache with zero extra HTTP requests
     resolved2 = da.resolve_data_asset(spec1.key)

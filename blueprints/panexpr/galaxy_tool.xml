@@ -1,7 +1,7 @@
 <tool id="focaloop_panexpr" name="Focaloop PanExpr RNA-seq differential expression loop" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
     <description>adaptive SRA/ENA streaming DE with aligner tournament, multi-reference EM and 31-mer zoom</description>
     <macros>
-        <token name="@TOOL_VERSION@">0.5.4</token>
+        <token name="@TOOL_VERSION@">0.5.5</token>
         <token name="@VERSION_SUFFIX@">0</token>
         <token name="@PROFILE@">25.0</token>
     </macros>

@@ -199,7 +199,8 @@ def fetch_ena_run_lengths(
                     if "fastq_bytes" in idx and idx["fastq_bytes"] < len(p)
                     else ""
                 )
-                fb = sum(int(x) for x in re.split(r"[;,]", fb_raw) if x.strip().isdigit())
+                fb_parts = [int(x) for x in re.split(r"[;,]", fb_raw) if x.strip().isdigit()]
+                fb = sum(fb_parts)
                 mates = 2 if lay == "PAIRED" else 1
                 has_bc = rc > 0 and bc > 0
                 read_len = max(31.0, bc / (rc * mates)) if has_bc else 100.0
@@ -210,6 +211,7 @@ def fetch_ena_run_lengths(
                     "has_base_count": has_bc,
                     "spots_with_mates": rc if mates == 2 else 0,
                     "fastq_bytes": fb,
+                    "fastq_file_count": len(fb_parts),
                     "layout": "PE" if mates == 2 else "SE",
                     "mates": mates,
                     "read_len": round(read_len, 2),
@@ -262,10 +264,13 @@ def fetch_ena_run_lengths(
             for item in ex.map(_fetch_single, clean_runs):
                 out.update(item)
 
-    # Fallback and paired spots_with_mates enrichment via NCBI SRA RunInfo when ENA lacks base_count or for PE runs
+    # Fallback and paired spots_with_mates enrichment via NCBI SRA RunInfo when ENA lacks base_count
+    # or when a PAIRED run does not have a clean 2-file (_1/_2) ENA FASTQ pair (e.g. 1-file or 3-file split-3 runs).
     need_ncbi = [
         acc for acc in clean_runs
-        if acc not in out or not out[acc].get("has_base_count") or out[acc].get("layout") == "PE"
+        if acc not in out
+        or not out[acc].get("has_base_count")
+        or (out[acc].get("layout") == "PE" and int(out[acc].get("fastq_file_count", 0)) != 2)
     ]
     if need_ncbi:
         ncbi_meta = fetch_ncbi_sra_run_lengths(need_ncbi, timeout=min(float(timeout), 20.0))

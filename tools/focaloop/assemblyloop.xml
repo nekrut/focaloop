@@ -48,6 +48,16 @@ focaloop assemblyloop
     #if str($run_mode.run_type) == "resume"
         --resume-state '$run_mode.resume_state'
         --tech '$run_mode.tech'
+        #if $run_mode.hic_reads_resume
+            --hic-r1
+            #for $pair in $run_mode.hic_reads_resume
+                '$pair.forward'
+            #end for
+            --hic-r2
+            #for $pair in $run_mode.hic_reads_resume
+                '$pair.reverse'
+            #end for
+        #end if
         #if $run_mode.ul_reads
             --ul-reads
             #for $u in $run_mode.ul_reads
@@ -190,12 +200,13 @@ focaloop assemblyloop
                 </param>
             </when>
             <when value="resume">
-                <param argument="--resume-state" type="data" format="data" label="Saved AssemblyLoop state bundle (.focaloop.tar.zst)" help="Loads precomputed or curated scaffold AGPs and 31-mer gap-flank baits without re-running hifiasm."/>
+                <param argument="--resume-state" type="data" format="data" label="Saved AssemblyLoop state bundle (.focaloop.tar.zst)" help="Loads precomputed or curated contigs, scaffold AGPs, and 31-mer gap-flank baits without re-running hifiasm."/>
+                <param name="hic_reads_resume" type="data_collection" collection_type="list:paired" format="fastqsanger,fastqsanger.gz,fastq,fastq.gz" optional="true" label="Late-arriving paired-end Hi-C collection for chromosome scaffolding (optional)" help="Supply paired-end Hi-C reads (list:paired collection) to scaffold saved primary or Trio-phased contigs into chromosomes with YaHS (--no-contig-ec preserves Stage-1 Ultra-Long centromere bridges), refresh trans-Hi-C host/cobiont partitioning, and emit Pretext contact maps without re-running hifiasm."/>
                 <param argument="--tech" type="select" display="radio" label="Supplemental long-read platform">
                     <option value="ont" selected="true">Ultra-Long Oxford Nanopore</option>
                     <option value="hifi">PacBio HiFi</option>
                 </param>
-                <param argument="--ul-reads" type="data" format="fastqsanger,fastqsanger.gz,fastq,fastq.gz,fasta,fasta.gz" multiple="true" optional="true" label="Supplemental long reads for gap closing (optional)" help="Provide Ultra-Long ONT or HiFi reads to close residual gaps, or leave empty to export curated nuclear and haplotype FASTAs directly from the state bundle."/>
+                <param argument="--ul-reads" type="data" format="fastqsanger,fastqsanger.gz,fastq,fastq.gz,fasta,fasta.gz" multiple="true" optional="true" label="Supplemental long reads for gap closing (optional)" help="Provide Ultra-Long ONT or HiFi reads to close residual gaps (including newly formed YaHS scaffold gaps when combined with late-arriving Hi-C), or leave empty to scaffold or export directly from the state bundle."/>
             </when>
         </conditional>
 

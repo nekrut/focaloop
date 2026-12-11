@@ -3193,6 +3193,16 @@ def run_variationloop_galaxy(
         g = G.from_fasta(eff_ref, bed=targets_bed, need_core=False)
         ctg_lens = dict(zip(g.names, [int(x) for x in g.lengths]))
         bed_regions = _validate_and_parse_bed(targets_bed, ctg_lens, ref_label=Path(ref_fasta).name) if targets_bed else []
+        if bed_regions and eff_ploidy == "diploid" and (analysis_mode == "logan_unitigs" or logan_mode != "off"):
+            ref_tot_bp = sum(ctg_lens.values())
+            bed_span_bp = sum(max(0, e0 - s0) for _, s0, e0 in bed_regions)
+            bed_ctgs = {cn for cn, _, _ in bed_regions}
+            if ref_tot_bp > 10_000_000 and len(ctg_lens) <= len(bed_ctgs) and ref_tot_bp <= int(1.25 * bed_span_bp):
+                _log(
+                    "WARNING: Diploid --targets-bed appears to be paired with a partial chromosome-subset reference FASTA. "
+                    "When streaming whole-genome SRA Logan unitigs, always supply the full organism reference genome FASTA "
+                    "(letting --targets-bed restrict genotyping) so off-target paralog unitigs do not mismap into target chromosomes."
+                )
 
         ref_lbl = (reference_label or "").strip()
         if not ref_lbl:

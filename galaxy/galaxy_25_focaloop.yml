@@ -1,4 +1,4 @@
-# Dedicated Galaxy 25.0+ server for focaloop 0.5.4 (/srv/galaxy-focaloop or $HOME/galaxy-focaloop).
+# Dedicated Galaxy 25.0+ server for focaloop 0.5.5 (/srv/galaxy-focaloop or $HOME/galaxy-focaloop).
 # Installed by galaxy/setup_galaxy25.sh as $GALAXY_ROOT/config/galaxy.yml.
 # Placeholders __GALAXY_ROOT__, __ID_SECRET__, __ADMIN_EMAIL__, __SINGULARITY_VOLUMES__,
 # __GALAXY_SLOTS__, __GALAXY_MEMORY_MB__, __ASSEMBLY_SLOTS__, and __ASSEMBLY_MEMORY_MB__
@@ -36,7 +36,7 @@ galaxy:
   allow_user_creation: false
   id_secret: __ID_SECRET__
 
-  # ---- tools: 8 maintained 0.5.4 XML wrappers from this repository -------------
+  # ---- tools: 8 maintained 0.5.5 XML wrappers from this repository -------------
   tool_config_file: __GALAXY_ROOT__/config/focaloop_tool_conf.xml
   tool_data_table_config_path: __GALAXY_ROOT__/config/tool_data_table_conf.xml
   # ---- unprivileged user-defined tools (class: GalaxyUserTool, Galaxy >= 25.0) --

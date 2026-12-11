@@ -1,7 +1,7 @@
 # Adaptive eukaryotic genome annotation focal loop (GeneLoop / FocalAnnot).
 id: geneloop
 name: GeneLoop adaptive eukaryotic genome annotation
-version: "0.5.4"
+version: "0.5.5"
 modality: annotation
 description: >-
   Seeds high-confidence gene models from homology (miniprot) and optional ab initio
@@ -9,7 +9,7 @@ description: >-
   depletion filter, adaptively streams RNA-seq evidence under a Good-Turing UCB
   intron judge, and synthesizes coding genes, micro-exons, lncRNAs, structural ncRNAs,
   and pseudogene annotations into GFF3, protein FASTA, HTML report, and warm state.
-container: ghcr.io/nekrut/focaloop:0.5.4
+container: ghcr.io/nekrut/focaloop:0.5.5
 regime_rules:
   - name: fast_evidence_no_gpu
     when: gpu_available == false and weights_absent == true

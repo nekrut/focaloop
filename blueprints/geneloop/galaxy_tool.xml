@@ -1,7 +1,7 @@
 <tool id="focaloop_legacy_geneloop" name="Focaloop GeneLoop adaptive genome annotation (legacy prototype)" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
     <description>legacy prototype 5-stage eukaryotic genome annotation with homology seeding, syncmer depletion filtering, and Good-Turing UCB RNA-seq streaming</description>
     <macros>
-        <token name="@TOOL_VERSION@">0.5.4</token>
+        <token name="@TOOL_VERSION@">0.5.5</token>
         <token name="@VERSION_SUFFIX@">0</token>
         <token name="@PROFILE@">25.0</token>
     </macros>

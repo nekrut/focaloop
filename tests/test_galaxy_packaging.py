@@ -19,8 +19,8 @@ def test_udt_is_strict_galaxy_user_tool(bid: str) -> None:
     path = BLUEPRINTS / bid / "galaxy_udt.yml"
     doc = yaml.safe_load(path.read_text())
     assert doc["class"] == "GalaxyUserTool"
-    assert doc["version"] == "0.5.4"
-    assert doc["container"] == "ghcr.io/nekrut/focaloop:0.5.4"
+    assert doc["version"] == "0.5.5"
+    assert doc["container"] == "ghcr.io/nekrut/focaloop:0.5.5"
     assert load_and_lint_user_tool(path) == []
     for o in doc["outputs"]:
         assert o.get("from_work_dir") or o.get("discover_datasets")
@@ -65,7 +65,7 @@ def test_tool_xml_structure_and_test_data(bid: str) -> None:
     assert reqs.find("requirement").text == "focaloop"
     assert reqs.find("container").text == "ghcr.io/nekrut/focaloop:@TOOL_VERSION@"
     tokens = {t.attrib.get("name"): (t.text or "").strip() for t in root.findall("./macros/token")}
-    assert tokens.get("@TOOL_VERSION@") == "0.5.4"
+    assert tokens.get("@TOOL_VERSION@") == "0.5.5"
     refs = xml_test_data_refs(path)
     assert refs
     for ref in refs:
@@ -97,7 +97,7 @@ def test_blueprint_dir_is_complete(bid: str) -> None:
 def test_udt_linter_catches_live_galaxy_gotchas() -> None:
     base = yaml.safe_load((BLUEPRINTS / "panexpr" / "galaxy_udt.yml").read_text())
     assert lint_user_tool(base) == []
-    bad = dict(base, container="docker://ghcr.io/nekrut/focaloop:0.5.4")
+    bad = dict(base, container="docker://ghcr.io/nekrut/focaloop:0.5.5")
     assert any("explicit_singularity adds docker://" in e for e in lint_user_tool(bad))
     for sub in ("$(pwd)", "$(date +%s)", "$(nproc)"):
         bad = dict(base, shell_command="echo " + sub + " > log.txt && " + base["shell_command"])

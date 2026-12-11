@@ -1,14 +1,14 @@
 # Bulk multi-strain / multi-release / host-virus differential expression focal loop.
 id: panexpr
 name: PanExpr multi-strain differential expression
-version: "0.5.4"
+version: "0.5.5"
 modality: expression
 description: >-
   Streams FASTQ blocks from staged files or INSDC byte ranges, maps them with the
   tournament-selected kernel into tie-preserving equivalence classes across strains,
   releases and host/virus catalogs, resolves placement with backward EM, and stops
   once replicate variance dominates placement + Poisson variance.
-container: ghcr.io/nekrut/focaloop:0.5.4
+container: ghcr.io/nekrut/focaloop:0.5.5
 regime_rules:
   - name: multi_assembly_conditioning
     when: n_assemblies > 1
