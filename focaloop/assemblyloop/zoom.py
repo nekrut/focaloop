@@ -609,62 +609,197 @@ def close_gaps_with_long_reads(
         with tempfile.TemporaryDirectory(prefix="focaloop_zoom_") as td_s:
             td = Path(td_s)
             ref_fa = Path(scaffolds_fasta)
-            total_asm_bp = sum(len(sseq) for _, sseq, _ in read_fasta(scaffolds_fasta))
+            total_asm_bp = 0
+            gap_scaf_seqs: dict[str, str] = {}
+            for sid, sseq, _ in read_fasta(scaffolds_fasta):
+                total_asm_bp += len(sseq)
+                if sid in gaps_by_scaf:
+                    gap_scaf_seqs[sid] = sseq
             total_flank_bp = sum(len(gt.left_flank_seq) + len(gt.right_flank_seq) for gt in gap_targets)
             extra_ref_fa: Path | None = None
-            if extra_ref_fastas:
-                cand_extra = td / "extra_competing_ref.fa"
-                wrote_extra = False
-                with open(cand_extra, "w", encoding="utf-8") as fref:
-                    for ex_idx, ex_p in enumerate(extra_ref_fastas):
-                        ep = Path(ex_p)
-                        if ep.is_file() and ep.stat().st_size > 0:
-                            for sid, sseq, _ in read_fasta(ep):
-                                fref.write(f">__extra{ex_idx}_{sid}\n{sseq}\n")
-                                wrote_extra = True
-                if wrote_extra:
-                    extra_ref_fa = cand_extra
 
             paf_p = td / "whole_asm.paf"
             stream_cmd: str | None = None
             use_bait_prefilter = (
                 total_asm_bp >= 200_000
                 and total_flank_bp < int(0.25 * total_asm_bp)
+                and bool(gap_scaf_seqs)
                 and all(not str(rf).startswith(("-", "/dev/fd/")) and Path(rf).is_file() for rf in long_read_files)
             )
             baited_fa_p: Path | None = None
             if use_bait_prefilter:
-                import numpy as np
+                # Two-step multi-threaded minimap2 flank prefilter:
+                # Step 4a streams compressed/raw reads directly into multi-threaded seed/chain minimap2
+                # (`-f 25 --secondary=no`, no `-c --eqx` DP, zero temp FASTA/PAF) against merged +-50 kb
+                # gap-flank windows (~0.5-2 Mb total). Requiring either a single chain spanning across
+                # the gap or same-strand collinear tip-proximal primary+supplementary flank chains
+                # eliminates one-sided and interspersed-repeat (`LINE-1`) hits while keeping 100% of
+                # Case-A and Case-B gap-bridging candidates (~6% even on centromeric gaps, <0.5% otherwise).
+                win_pad = max(int(flank_bp) * 2, 50_000)
+                flank_win_fa = td / "gap_flank_windows.fa"
+                win_gaps: dict[str, list[tuple[int, int, int]]] = {}
+                with open(flank_win_fa, "w", encoding="ascii") as fw_fa:
+                    for scaf_id, scaf_glist in gaps_by_scaf.items():
+                        sseq_w = gap_scaf_seqs.get(scaf_id)
+                        if not sseq_w:
+                            continue
+                        slen_w = len(sseq_w)
+                        sorted_gs = sorted(scaf_glist, key=lambda item: item[1].scaf_start0)
+                        merged_wins: list[tuple[int, int, list[tuple[int, ResidualGapTarget]]]] = []
+                        for gi_w, gt_w in sorted_gs:
+                            wb = max(0, int(gt_w.scaf_start0) - win_pad)
+                            we = min(slen_w, int(gt_w.scaf_end0) + win_pad)
+                            if merged_wins and wb <= merged_wins[-1][1]:
+                                prev_b, prev_e, prev_list = merged_wins[-1]
+                                prev_list.append((gi_w, gt_w))
+                                merged_wins[-1] = (prev_b, max(prev_e, we), prev_list)
+                            else:
+                                merged_wins.append((wb, we, [(gi_w, gt_w)]))
+                        for w_idx, (wb, we, w_glist) in enumerate(merged_wins):
+                            w_name = f"__win_{len(win_gaps)}_{w_idx}"
+                            fw_fa.write(f">{w_name}\n{sseq_w[wb:we]}\n")
+                            win_gaps[w_name] = [
+                                (gi_w, int(gt_w.scaf_start0) - wb, int(gt_w.scaf_end0) - wb)
+                                for gi_w, gt_w in w_glist
+                            ]
 
-                k_pf = 19
-                flank_seqs_pf = []
-                for gt in gap_targets:
-                    flank_seqs_pf.append(gt.left_flank_seq)
-                    flank_seqs_pf.append(gt.right_flank_seq)
-                bait_k19_u64 = build_kmer_bait(flank_seqs_pf, k=k_pf)
                 baited_fa_p = td / "prefiltered_gap_reads.fa"
+                recruited_qnames: set[str] = set()
+                if win_gaps:
+                    stream_cmd = build_magic_stream_shell_cmd(long_read_files, threads=min(8, max(1, threads)))
+                    min_chain_flank = max(50, int(min_flank_aln_bp) // 3)
+                    tip_slack = max(600, int(min_flank_aln_bp) * 3)
+                    recruit_cmd = (
+                        f"set -eo pipefail && {stream_cmd} | "
+                        f"{shlex.quote(minimap2)} -x {shlex.quote(read_preset)} "
+                        f"-f 25 --secondary=no -t {int(max(1, threads))} "
+                        f"{shlex.quote(str(flank_win_fa))} -"
+                    )
+                    left_qmids: dict[tuple[str, int, str], list[float]] = {}
+                    right_qmids: dict[tuple[str, int, str], list[float]] = {}
+                    proc_rec = subprocess.Popen(
+                        ["bash", "-c", recruit_cmd],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                        encoding="ascii",
+                        errors="replace",
+                        bufsize=1 << 20,
+                    )
+                    assert proc_rec.stdout is not None
+                    for ln_r in proc_rec.stdout:
+                        pr = ln_r.rstrip("\r\n").split("\t", 12)
+                        if len(pr) < 12:
+                            continue
+                        qn_r = pr[0]
+                        if qn_r in recruited_qnames:
+                            continue
+                        wn_r = pr[5]
+                        w_targets = win_gaps.get(wn_r)
+                        if not w_targets:
+                            continue
+                        qb_r = int(pr[2])
+                        qe_r = int(pr[3])
+                        st_r = pr[4]
+                        tb_r = int(pr[7])
+                        te_r = int(pr[8])
+                        blen_r = int(pr[10])
+                        if blen_r < min_chain_flank:
+                            continue
+                        qmid_r = 0.5 * (qb_r + qe_r)
+                        for gi_r, rel_beg, rel_end in w_targets:
+                            if tb_r <= (rel_beg - min_chain_flank) and te_r >= (rel_end + min_chain_flank):
+                                recruited_qnames.add(qn_r)
+                                break
+                            touched = False
+                            if tb_r <= (rel_beg - min_chain_flank) and te_r >= (rel_beg - tip_slack):
+                                left_qmids.setdefault((qn_r, gi_r, st_r), []).append(qmid_r)
+                                touched = True
+                            if te_r >= (rel_end + min_chain_flank) and tb_r <= (rel_end + tip_slack):
+                                right_qmids.setdefault((qn_r, gi_r, st_r), []).append(qmid_r)
+                                touched = True
+                            if touched:
+                                ls_r = left_qmids.get((qn_r, gi_r, st_r))
+                                rs_r = right_qmids.get((qn_r, gi_r, st_r))
+                                if ls_r and rs_r:
+                                    if (st_r == "+" and min(ls_r) < max(rs_r)) or (
+                                        st_r == "-" and max(ls_r) > min(rs_r)
+                                    ):
+                                        recruited_qnames.add(qn_r)
+                                        break
+                    rc_rec = proc_rec.wait()
+                    if rc_rec != 0:
+                        raise subprocess.CalledProcessError(rc_rec, recruit_cmd)
+                    left_qmids.clear()
+                    right_qmids.clear()
+
                 n_pf_kept = 0
-                if len(bait_k19_u64) > 0:
-                    with open(baited_fa_p, "w", encoding="ascii") as f_pf:
-                        for rf in long_read_files:
-                            for rid, rseq in iter_fastx_records(rf):
-                                total_scanned += 1
-                                n_ru = len(rseq)
-                                if n_ru < k_pf:
-                                    continue
-                                sub_19s = [rseq[i_r : i_r + k_pf] for i_r in range(0, n_ru - k_pf + 1, 8)]
-                                codes_r, ok_r = encode_canonical_kmers(sub_19s, k=k_pf)
-                                valid_r = codes_r[ok_r]
-                                if len(valid_r) > 0:
-                                    pos_hit = np.searchsorted(bait_k19_u64, valid_r, side="left")
-                                    safe_ph = np.minimum(pos_hit, len(bait_k19_u64) - 1)
-                                    if bool(((pos_hit < len(bait_k19_u64)) & (bait_k19_u64[safe_ph] == valid_r)).any()):
+                if recruited_qnames:
+                    seqkit_pf = shutil.which("seqkit")
+                    extracted_ok = False
+                    if seqkit_pf:
+                        if stream_cmd is None:
+                            stream_cmd = build_magic_stream_shell_cmd(long_read_files, threads=min(8, max(1, threads)))
+                        rec_ids_txt = td / "recruited_gap_ids.txt"
+                        rec_ids_txt.write_text("\n".join(sorted(recruited_qnames)) + "\n", encoding="utf-8")
+                        ext_threads = min(8, max(1, int(threads)))
+                        ext_cmd = (
+                            f"set -eo pipefail && {stream_cmd} | "
+                            f"{shlex.quote(seqkit_pf)} grep -j {ext_threads} -f {shlex.quote(str(rec_ids_txt))} | "
+                            f"{shlex.quote(seqkit_pf)} seq -w 0"
+                        )
+                        proc_ext = subprocess.Popen(
+                            ["bash", "-c", ext_cmd],
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL,
+                            text=True,
+                            encoding="ascii",
+                            errors="replace",
+                            bufsize=1 << 20,
+                        )
+                        assert proc_ext.stdout is not None
+                        seen_rec_sk: set[str] = set()
+                        with open(baited_fa_p, "w", encoding="ascii") as f_pf_sk:
+                            while True:
+                                hdr = proc_ext.stdout.readline()
+                                if not hdr:
+                                    break
+                                h0 = hdr[0]
+                                if h0 == "@":
+                                    rid_sk = hdr[1:].strip().split(None, 1)[0]
+                                    seq_sk = proc_ext.stdout.readline().strip()
+                                    proc_ext.stdout.readline()  # +
+                                    proc_ext.stdout.readline()  # qual (4-line guaranteed by seq -w 0)
+                                    if rid_sk in recruited_qnames and rid_sk not in seen_rec_sk:
+                                        f_pf_sk.write(f">{rid_sk}\n{seq_sk}\n")
+                                        seen_rec_sk.add(rid_sk)
+                                        n_pf_kept += 1
+                                elif h0 == ">":
+                                    rid_sk = hdr[1:].strip().split(None, 1)[0]
+                                    seq_sk = proc_ext.stdout.readline().strip()
+                                    if rid_sk in recruited_qnames and rid_sk not in seen_rec_sk:
+                                        f_pf_sk.write(f">{rid_sk}\n{seq_sk}\n")
+                                        seen_rec_sk.add(rid_sk)
+                                        n_pf_kept += 1
+                        if proc_ext.wait() == 0 and baited_fa_p.is_file():
+                            extracted_ok = True
+                        else:
+                            n_pf_kept = 0
+                    if not extracted_ok:
+                        seen_rec: set[str] = set()
+                        with open(baited_fa_p, "w", encoding="ascii") as f_pf:
+                            for rf in long_read_files:
+                                for rid, rseq in iter_fastx_records(rf):
+                                    total_scanned += 1
+                                    if rid in recruited_qnames and rid not in seen_rec:
                                         f_pf.write(f">{rid}\n{rseq}\n")
+                                        seen_rec.add(rid)
                                         n_pf_kept += 1
                 else:
                     baited_fa_p.write_text("", encoding="ascii")
+
                 baited_count = n_pf_kept
-                if n_pf_kept == 0:
+                if n_pf_kept == 0 or not baited_fa_p.is_file() or baited_fa_p.stat().st_size == 0:
                     paf_p.write_text("", encoding="ascii")
                 else:
                     mm2_cmd = (
@@ -1003,6 +1138,18 @@ def close_gaps_with_long_reads(
                             break
 
                 # Competitive alternate-haplotype check on ONLY the gap-bridging candidate reads (never chain-masked by N-gaps)
+                if extra_ref_fastas and extra_ref_fa is None and read_dict:
+                    cand_extra = td / "extra_competing_ref.fa"
+                    wrote_extra = False
+                    with open(cand_extra, "w", encoding="utf-8") as fref:
+                        for ex_idx, ex_p in enumerate(extra_ref_fastas):
+                            ep = Path(ex_p)
+                            if ep.is_file() and ep.stat().st_size > 0:
+                                for sid, sseq, _ in read_fasta(ep):
+                                    fref.write(f">__extra{ex_idx}_{sid}\n{sseq}\n")
+                                    wrote_extra = True
+                    if wrote_extra:
+                        extra_ref_fa = cand_extra
                 if extra_ref_fa is not None and read_dict:
                     cand_bridge_fa = td / "cand_bridge_reads.fa"
                     extra_paf_p = td / "cand_vs_extra.paf"

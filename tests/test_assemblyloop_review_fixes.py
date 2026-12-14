@@ -978,3 +978,68 @@ def test_pump_paired_wave_fifos_no_deadlock_above_pipe_capacity(tmp_path: Path) 
         assert len(d2.splitlines()) == expected * 4
 
 
+def test_stage4_two_step_minimap2_prefilter_rejects_onesided_satellite_and_closes_both_cases(tmp_path: Path) -> None:
+    """Large-genome (`>= 200 kb`) Stage-4 prefilter recruits only two-sided gap-spanning reads and closes Case A + Case B gaps."""
+    import gzip
+    import random
+    import shutil
+    import pytest
+    from focaloop.streamer import read_fasta
+
+    if not shutil.which("minimap2"):
+        pytest.skip("minimap2 required")
+
+    rng = random.Random(20261213)
+    sat_unit = "".join(rng.choices("ACGT", k=137))
+    sat_block = (sat_unit * 45)[:6000]  # 6 kb equine-like satellite block adjacent to one side of gap 1
+
+    c1_unique = "".join(rng.choices("ACGT", k=95_000))
+    c1_left = c1_unique + sat_block
+    fill_1 = "".join(rng.choices("ACGT", k=650))
+    c2_mid = "".join(rng.choices("ACGT", k=95_000))
+    fill_2_large = "".join(rng.choices("ACGT", k=18_000))  # 18 kb fill triggers Case B split alignments
+    c3_right = "".join(rng.choices("ACGT", k=95_000))
+    bg_scaf = "".join(rng.choices("ACGT", k=80_000))
+
+    asm_fa = tmp_path / "large_scaffolds.fa"
+    scaf1_seq = c1_left + ("N" * 200) + c2_mid + ("N" * 200) + c3_right
+    asm_fa.write_text(f">scaffold_1\n{scaf1_seq}\n>scaffold_2\n{bg_scaf}\n", encoding="ascii")
+
+    reads_fq_gz = tmp_path / "ul_reads.fastq.gz"
+    with gzip.open(reads_fq_gz, "wt", encoding="ascii") as gz:
+        def _w_fq(rid: str, seq: str) -> None:
+            gz.write(f"@{rid} comment=1\n{seq}\n+\n{'I' * len(seq)}\n")
+
+        # 60 background reads carrying the exact 6 kb satellite repeat (old 19-mer any() kept 100% of these!)
+        for i in range(60):
+            noise_l = "".join(rng.choices("ACGT", k=4000))
+            noise_r = "".join(rng.choices("ACGT", k=4000))
+            _w_fq(f"sat_bg_{i}", noise_l + sat_block + noise_r)
+
+        # 30 background reads from scaffold_2 far from any gap
+        for i in range(30):
+            off = (i * 1500) % 40_000
+            _w_fq(f"scaf2_bg_{i}", bg_scaf[off : off + 12_000])
+
+        # 4 true spanning UL reads for Gap 1 (spanning unique left + 6 kb satellite + 650 bp fill + right flank)
+        for i in range(4):
+            s_seq = c1_left[-(12_000 + i * 80) :] + fill_1 + c2_mid[: (10_000 + i * 80)]
+            _w_fq(f"span_g1_{i}", s_seq)
+
+        # 4 true spanning UL reads for Gap 2 (18 kb large insert -> Case B split alignments)
+        for i in range(4):
+            s_seq2 = c2_mid[-(10_000 + i * 90) :] + fill_2_large + c3_right[: (10_000 + i * 90)]
+            _w_fq(f"span_g2_{i}", s_seq2)
+
+    out_fa = tmp_path / "closed_scaffolds.fa"
+    res = close_gaps_with_long_reads(asm_fa, [reads_fq_gz], out_fa, read_preset="map-ont", threads=4)
+    assert res["n_gaps_total"] == 2
+    assert res["n_gaps_closed"] == 2, f"Expected both gaps closed: {res}"
+    # All 90 one-sided satellite / non-gap reads are rejected before Pass 2!
+    assert res["n_baited_reads"] == 8, f"Expected only 8 two-sided spanning reads recruited, got {res['n_baited_reads']}"
+    closed_recs = {sid: seq for sid, seq, _ in read_fasta(out_fa)}
+    assert closed_recs["scaffold_1"] == (c1_left + fill_1 + c2_mid + fill_2_large + c3_right)
+    assert closed_recs["scaffold_2"] == bg_scaf
+
+
+

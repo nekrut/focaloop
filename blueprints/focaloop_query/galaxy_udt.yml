@@ -1,9 +1,9 @@
 class: GalaxyUserTool
 id: focaloop-query
-version: "0.5.5"
+version: "0.5.6"
 name: Focaloop Query warm-state instant contrast and sub-cohort comparison
 description: Legacy prototype zero-network-byte follow-up differential expression contrast or sub-cohort WHO resistance and Hudson F_ST query guarded by HypothesisLedger
-container: ghcr.io/nekrut/focaloop:0.5.5
+container: ghcr.io/nekrut/focaloop:0.5.6
 configfiles:
   - name: query_args
     filename: query_args.json
