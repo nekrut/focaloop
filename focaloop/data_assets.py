@@ -194,6 +194,20 @@ def _env_falsy(name: str) -> bool:
     return raw in ("0", "false", "no", "off")
 
 
+def _auto_download_allowed(auto_download: bool | None) -> bool:
+    """Whether a missing asset may be fetched from the bundle URL.
+
+    ``FOCALOOP_OFFLINE`` wins unconditionally; an explicit per-call
+    ``auto_download`` flag overrides the ``FOCALOOP_DATA_AUTO_DOWNLOAD``
+    env opt-out (downloads default ON otherwise).
+    """
+    if _env_truthy("FOCALOOP_OFFLINE"):
+        return False
+    if auto_download is not None:
+        return bool(auto_download)
+    return not _env_falsy("FOCALOOP_DATA_AUTO_DOWNLOAD")
+
+
 def _effective_version(version: str | None = None) -> str:
     return (version or DATA_BUNDLE_VERSION).strip()
 
@@ -204,7 +218,10 @@ def get_asset_spec(key_or_name: str) -> DataAssetSpec:
         return DATA_ASSETS[norm]
     if norm in _FILENAME_TO_KEY:
         return DATA_ASSETS[_FILENAME_TO_KEY[norm]]
-    raise KeyError(f"Unknown Focaloop reference data asset: {key_or_name!r}")
+    raise KeyError(
+        f"Unknown Focaloop reference data asset: {key_or_name!r}; "
+        f"registered keys: {sorted(DATA_ASSETS)}"
+    )
 
 
 def sha256_file(path: Path) -> str:
@@ -241,42 +258,46 @@ def get_data_cache_dir(explicit_dir: str | Path | None = None, *, version: str |
     return Path.home() / ".local" / "share" / "focaloop" / "data" / f"v{ver}"
 
 
-def candidate_data_dirs(*, version: str | None = None) -> list[Path]:
-    """Return ordered search roots for locating external Focaloop data assets."""
+def _iter_candidate_roots(*, version: str | None = None) -> Iterator[tuple[str, Path]]:
+    """Yield ``(provenance_label, root)`` in the documented resolution order.
+
+    Labels correspond to the resolved-asset provenance vocabulary used by
+    ``DataAssetResolver`` and recorded in state/query-ledger identities.
+    """
     ver = _effective_version(version)
-    raw_candidates: list[Path] = []
 
     env_dir = os.environ.get("FOCALOOP_DATA_DIR", "").strip()
     if env_dir:
-        raw_candidates.append(Path(env_dir).expanduser())
+        yield "env-dir", Path(env_dir).expanduser()
 
     xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
     if xdg_data:
         base = Path(xdg_data).expanduser() / "focaloop" / "data"
-        raw_candidates.extend([base / f"v{ver}", base])
+        yield "cache", base / f"v{ver}"
+        yield "cache", base
 
     xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
     if xdg_cache:
         base = Path(xdg_cache).expanduser() / "focaloop" / "data"
-        raw_candidates.extend([base / f"v{ver}", base])
+        yield "cache", base / f"v{ver}"
+        yield "cache", base
 
     home = Path.home()
-    raw_candidates.extend(
-        [
-            home / ".local" / "share" / "focaloop" / "data" / f"v{ver}",
-            home / ".local" / "share" / "focaloop" / "data",
-            home / ".cache" / "focaloop" / "data" / f"v{ver}",
-            home / ".cache" / "focaloop" / "data",
-            Path(sys.prefix) / "share" / "focaloop" / "data",
-            Path("/opt/focaloop/data"),
-            Path("/cvmfs/data.galaxyproject.org/byhand/focaloop/data"),
-            Path(__file__).resolve().parent,
-        ]
-    )
+    yield "cache", home / ".local" / "share" / "focaloop" / "data" / f"v{ver}"
+    yield "cache", home / ".local" / "share" / "focaloop" / "data"
+    yield "cache", home / ".cache" / "focaloop" / "data" / f"v{ver}"
+    yield "cache", home / ".cache" / "focaloop" / "data"
+    yield "prefix/cvmfs", Path(sys.prefix) / "share" / "focaloop" / "data"
+    yield "prefix/cvmfs", Path("/opt/focaloop/data")
+    yield "prefix/cvmfs", Path("/cvmfs/data.galaxyproject.org/byhand/focaloop/data")
+    yield "legacy-package", Path(__file__).resolve().parent
 
+
+def candidate_data_dirs(*, version: str | None = None) -> list[Path]:
+    """Return ordered search roots for locating external Focaloop data assets."""
     seen: set[str] = set()
     out: list[Path] = []
-    for p in raw_candidates:
+    for _label, p in _iter_candidate_roots(version=version):
         key = str(p)
         if key not in seen:
             seen.add(key)
@@ -542,10 +563,7 @@ def resolve_data_asset(
     if local is not None:
         return local
 
-    allow_dl = (not _env_truthy("FOCALOOP_OFFLINE")) and (
-        bool(auto_download) if auto_download is not None else not _env_falsy("FOCALOOP_DATA_AUTO_DOWNLOAD")
-    )
-    if allow_dl:
+    if _auto_download_allowed(auto_download):
         try:
             fetched = fetch_data_assets(groups=[spec.group], version=version, verify_sha256=verify_sha256)
             hit = fetched.get(spec.key)
@@ -559,11 +577,7 @@ def resolve_data_asset(
     if not required:
         return None
 
-    raise DataAssetMissingError(
-        f"Optional Focaloop reference data asset {spec.key!r} is not installed locally. "
-        "Run 'focaloop fetch-data' to download and verify the external reference bundle, "
-        "set FOCALOOP_DATA_DIR to a staged directory, or provide an explicit database path."
-    )
+    raise _missing_asset_error(spec)
 
 
 def list_data_assets_status(*, verify_sha256: bool = False, version: str | None = None) -> list[dict[str, Any]]:
@@ -603,3 +617,170 @@ def get_metaloop_data_dir(*, auto_download: bool = False) -> Path | None:
     except DataAssetError:
         pass
     return None
+
+
+# ---------------------------------------------------------------------------
+# Engine-facing resolver layer (RFC §4.5.4)
+#
+# Wraps the functions above with two things engines need:
+#   1. a user-override tier in front of the standard chain — overrides MUST
+#      carry user-declared release identity (anonymous overrides are refused),
+#      and the substituted file's own SHA-256 is what gets recorded;
+#   2. resolved-identity capture (key/release/hash/license/provenance) for
+#      focaloop_state.json and the query ledger.
+# ---------------------------------------------------------------------------
+
+
+def _missing_asset_error(spec: DataAssetSpec) -> DataAssetMissingError:
+    """Remediation message shared by ``resolve_data_asset`` and the resolver.
+
+    Kept as one construction site so the 'fetch-data / FOCALOOP_DATA_DIR /
+    explicit path' hint cannot drift between the two entry points.
+    """
+    return DataAssetMissingError(
+        f"Optional Focaloop reference data asset {spec.key!r} is not installed locally. "
+        "Run 'focaloop fetch-data' to download and verify the external reference bundle, "
+        "set FOCALOOP_DATA_DIR to a staged directory, or provide an explicit database path."
+    )
+
+
+class DataAssetOverrideError(ValueError, DataAssetError):
+    """Raised when a user-supplied asset override lacks required identity metadata."""
+
+
+@dataclass(frozen=True)
+class AssetOverride:
+    """User-supplied substitute for one registry asset (RFC §4.5.4)."""
+
+    path: Path
+    release: str                   # REQUIRED user-supplied version/release identity
+    note: str = ""                 # free-form user annotation (e.g. internal ticket)
+
+
+@dataclass(frozen=True)
+class ResolvedAsset:
+    """Resolved identity of one reference data asset for audit recording."""
+
+    key: str
+    path: Path
+    release: str                   # bundle release for registry assets; override-supplied otherwise
+    sha256: str                    # actual file hash (== spec hash whenever verification ran)
+    license: str                   # spec license, or "user-supplied" for overrides
+    provenance: str                # "user-override" | "env-dir" | "cache" | "prefix/cvmfs"
+                                   # | "legacy-package" | "download" | "local" (unlabeled)
+
+
+class DataAssetResolver:
+    """Per-run asset resolver: overrides in front of the standard chain.
+
+    Constructed once per invocation (attached to ``RunContext.data_assets``).
+    ``overrides`` maps asset key → ``AssetOverride``; call ``resolve()`` per
+    declared requirement. Every resolution is recorded; ``identity_record()``
+    returns the mapping to persist in ``focaloop_state.json``/query ledger.
+    """
+
+    def __init__(
+        self,
+        overrides: dict[str, AssetOverride] | None = None,
+        *,
+        auto_download: bool | None = None,
+        verify_sha256: bool = True,
+        version: str | None = None,
+    ) -> None:
+        self._overrides = dict(overrides or {})
+        self._auto_download = auto_download
+        self._verify_sha256 = verify_sha256
+        self._version = version
+        self._resolved: dict[str, ResolvedAsset] = {}
+
+    def resolve(self, key_or_name: str, override: AssetOverride | None = None) -> ResolvedAsset:
+        spec = get_asset_spec(key_or_name)
+        ov = override if override is not None else self._overrides.get(spec.key)
+
+        if ov is not None:
+            asset = self._resolve_override(spec, ov)
+        else:
+            asset = self._resolve_registry(spec)
+
+        self._resolved[spec.key] = asset
+        return asset
+
+    def _resolve_override(self, spec: DataAssetSpec, ov: AssetOverride) -> ResolvedAsset:
+        release = str(ov.release or "").strip()
+        if not release:
+            raise DataAssetOverrideError(
+                f"override for data asset {spec.key!r} is missing required release identity; "
+                "pass --resource-<key>-release <id> so the audit trail records what was substituted"
+            )
+        p = Path(ov.path).expanduser()
+        if not p.is_file():
+            raise DataAssetMissingError(
+                f"override for data asset {spec.key!r} does not exist: {p}"
+            )
+        return ResolvedAsset(
+            key=spec.key,
+            path=p,
+            release=release,
+            sha256=sha256_file(p),
+            license="user-supplied",
+            provenance="user-override",
+        )
+
+    def _resolve_registry(self, spec: DataAssetSpec) -> ResolvedAsset:
+        # Local tiers: delegate to find_local_data_asset so the existing
+        # env/cache/prefix/legacy chain (and its public seams) stays the single
+        # source of truth; the resolver only adds the provenance label.
+        local = find_local_data_asset(
+            spec.key, verify_sha256=self._verify_sha256, version=self._version
+        )
+        if local is not None:
+            return ResolvedAsset(
+                key=spec.key,
+                path=local,
+                release=DATA_BUNDLE_VERSION,
+                sha256=sha256_file(local),
+                license=spec.license,
+                provenance=self._provenance_for(local),
+            )
+
+        if _auto_download_allowed(self._auto_download):
+            fetched = fetch_data_assets(
+                groups=[spec.group], version=self._version, verify_sha256=self._verify_sha256
+            )
+            hit = fetched.get(spec.key)
+            if hit is not None and hit.is_file():
+                return ResolvedAsset(
+                    key=spec.key,
+                    path=hit,
+                    release=DATA_BUNDLE_VERSION,
+                    sha256=sha256_file(hit),
+                    license=spec.license,
+                    provenance="download",
+                )
+
+        raise _missing_asset_error(spec)
+
+    def _provenance_for(self, path: Path) -> str:
+        """Label which local tier a resolved path came from.
+
+        First labeled root containing the path wins — consistent with the
+        first-hit ordering of ``find_local_data_asset``.
+        """
+        resolved = path.resolve()
+        for label, root in _iter_candidate_roots(version=self._version):
+            if resolved.is_relative_to(root.resolve()):
+                return label
+        return "local"  # path outside all declared roots (unexpected but honest)
+
+    def identity_record(self) -> dict[str, dict[str, Any]]:
+        """Resolved-asset identities for state/query-ledger recording."""
+        return {
+            key: {
+                "path": str(a.path),
+                "release": a.release,
+                "sha256": a.sha256,
+                "license": a.license,
+                "provenance": a.provenance,
+            }
+            for key, a in sorted(self._resolved.items())
+        }

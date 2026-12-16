@@ -64,6 +64,16 @@ packages = [
     "focaloop.chromatinloop.csrc",
     "focaloop.metaloop",
     "focaloop.metaloop.csrc",
+    "focaloop.core",
+    "focaloop.engines",
+    "focaloop.engines.expressionloop",
+    "focaloop.engines.variationloop",
+    "focaloop.engines.geneloop",
+    "focaloop.engines.assemblyloop",
+    "focaloop.engines.chromatinloop",
+    "focaloop.engines.metaloop",
+    "focaloop.backends",
+    "focaloop.backends.de",
 ]
 
 [tool.setuptools.package-dir]
