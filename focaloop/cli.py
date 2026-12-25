@@ -734,6 +734,76 @@ def cmd_metaloop(a: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_backfillloop(a: argparse.Namespace) -> int:
+    from .backfillloop.runner import run_backfillloop
+
+    try:
+        sm = run_backfillloop(
+            assembly=a.assembly,
+            order=a.order,
+            targets_fa=a.targets_fa,
+            defective_fa=a.defective_fa,
+            self_anchor_fa=a.self_anchor_fa,
+            orig_meta_tsv=a.orig_meta_tsv,
+            clade_presence_tsv=a.clade_presence_tsv,
+            pan_sentinels_fa=a.pan_sentinels_fa,
+            target_sentinels_fa=a.target_sentinels_fa,
+            taxonomy_tsv=a.taxonomy_tsv,
+            contam_fa=a.contam_fa,
+            contam_idx_json=a.contam_idx_json,
+            phylo_fa=a.phylo_fa,
+            phylo_idx_json=a.phylo_idx_json,
+            fs_in_jsonl=a.fs_in_jsonl,
+            runs_json=a.runs_json,
+            scientific_name=a.scientific_name,
+            tax_id=a.tax_id,
+            enable_ena=not a.no_ena,
+            max_candidates=a.max_candidates,
+            squint_bin=a.squint_bin,
+            seed_mode=a.seed_mode,
+            murphy10=a.murphy10,
+            min_ka=a.min_ka,
+            min_ka_unanchored=a.min_ka_unanchored,
+            min_len=a.min_len,
+            min_mdl=a.min_mdl,
+            min_margin=a.min_margin,
+            relative_ka_frac=a.relative_ka_frac,
+            polish_consensus=a.polish_consensus,
+            clade_presence_min=a.clade_presence_min,
+            contam_min_hits=a.contam_min_hits,
+            contam_max_frac=a.contam_max_frac,
+            min_pass_waves=a.min_pass_waves,
+            max_pass_waves=a.max_pass_waves,
+            max_probe_runs=a.max_probe_runs,
+            gt_ucb_floor=a.gt_ucb_floor,
+            novel_genes_per_10mb_floor=a.novel_genes_per_10mb_floor,
+            rel_nt_gain_floor=a.rel_nt_gain_floor,
+            patience=a.patience,
+            adaptive_stop=a.adaptive_stop,
+            threads=a.threads,
+            state_dir=a.state_dir,
+            state_archive=a.state_archive,
+            out_patched_fa=a.out_patched_fa,
+            out_provenance_tsv=a.out_provenance_tsv,
+            out_frameshifts_tsv=a.out_frameshifts_tsv,
+            out_sra_runs_tsv=a.out_sra_runs_tsv,
+            out_contam_hits_tsv=a.out_contam_hits_tsv,
+            out_summary_json=a.out_summary_json,
+            out_report=a.out_report,
+        )
+    except Exception as exc:
+        _err(str(exc))
+        return EXIT_ERROR
+    print(
+        f"focaloop backfillloop: asm={sm['assembly']} patches={sm['n_accepted_patches']} "
+        f"gain_nt={sm['total_net_gain_nt']} pass={sm['n_pass_runs']}/{sm['n_probed_runs']} "
+        f"quar={sm['n_quarantined_runs']} cryptic={sm['n_cryptic_bleed_runs']} "
+        f"stop={sm['stop_reason']} wall={sm['wall_s']:.1f}s",
+        file=sys.stderr,
+    )
+    return EXIT_OK
+
+
 def cmd_query(a: argparse.Namespace) -> int:
     import json
     from .ops import run_query
@@ -1444,6 +1514,62 @@ def build_parser() -> argparse.ArgumentParser:
     ml.add_argument("--out-report", required=True, help="output self-contained HTML report")
     ml.set_defaults(func=cmd_metaloop)
 
+    bf = sub.add_parser("backfillloop", help="closed-loop verified RNA-seq Dark Exome backfilling via SQUINT")
+    bf.add_argument("--assembly", required=True, help="target assembly ID (e.g. HLeleMax2)")
+    bf.add_argument("--order", required=True, help="expected taxonomic order (e.g. Proboscidea)")
+    bf.add_argument("--targets-fa", required=True, help="full proteome clade-guide target FASTA")
+    bf.add_argument("--defective-fa", required=True, help="initial defective host CDS FASTA to patch")
+    bf.add_argument("--self-anchor-fa", default=None, help="immutable native genomic self-anchor FASTA (defaults to --defective-fa)")
+    bf.add_argument("--orig-meta-tsv", default=None, help="per-gene metadata TSV (defect_type, intact_in_order, order_med_len, etc.)")
+    bf.add_argument("--clade-presence-tsv", default=None, help="Gate 2 clade presence TSV")
+    bf.add_argument("--pan-sentinels-fa", default=None, help="Gate 1 pan-order sentinel panel FASTA")
+    bf.add_argument("--target-sentinels-fa", default=None, help="Gate 1 intact target-assembly sentinel FASTA")
+    bf.add_argument("--taxonomy-tsv", default=None, help="two-column assembly\\torder taxonomy TSV")
+    bf.add_argument("--contam-fa", default=None, help="Gate 7 contaminant reference FASTA")
+    bf.add_argument("--contam-idx-json", default=None, help="optional byte-offset JSON index for --contam-fa")
+    bf.add_argument("--phylo-fa", default=None, help="Gate 6 pan-species phylogenetic placement FASTA")
+    bf.add_argument("--phylo-idx-json", default=None, help="optional byte-offset JSON index for --phylo-fa")
+    bf.add_argument("--fs-in-jsonl", default=None, help="optional frameshift locus adjudication input JSONL")
+    bf.add_argument("--runs-json", default=None, help="seed JSON list (or dict with 'runs') of candidate Logan SRA runs")
+    bf.add_argument("--scientific-name", default="", help="binomial scientific name for ENA tissue/sex discovery")
+    bf.add_argument("--tax-id", default="", help="NCBI taxonomy ID fallback for ENA discovery")
+    bf.add_argument("--no-ena", action="store_true", help="skip live ENA API discovery and use --runs-json verbatim")
+    bf.add_argument("--max-candidates", type=int, default=24, help="maximum candidate runs retained in bandit pool")
+    bf.add_argument("--squint-bin", default="squint", help="path to squint binary (v0.2.3+ recommended)")
+    bf.add_argument("--seed-mode", choices=("nt", "aa6", "both"), default="nt")
+    bf.add_argument("--murphy10", action="store_true", help="use Murphy-10 reduced AA alphabet when --seed-mode is both/aa6")
+    bf.add_argument("--min-ka", type=float, default=5.0)
+    bf.add_argument("--min-ka-unanchored", type=float, default=0.0, help="stricter min k-mer depth for unanchored rescued_guide_only additions (0 inherits --min-ka)")
+    bf.add_argument("--min-len", type=int, default=120)
+    bf.add_argument("--min-mdl", type=float, default=10.0)
+    bf.add_argument("--min-margin", type=float, default=10.0)
+    bf.add_argument("--relative-ka-frac", type=float, default=0.02)
+    bf.add_argument("--polish-consensus", action="store_true", dest="polish_consensus", default=True, help="enable intra-wave & cross-wave ln(1+ka) codon consensus polishing (default: on)")
+    bf.add_argument("--no-polish-consensus", action="store_false", dest="polish_consensus", help="disable codon consensus polishing")
+    bf.add_argument("--clade-presence-min", type=int, default=1)
+    bf.add_argument("--contam-min-hits", type=int, default=10)
+    bf.add_argument("--contam-max-frac", type=float, default=0.02)
+    bf.add_argument("--min-pass-waves", type=int, default=3)
+    bf.add_argument("--max-pass-waves", type=int, default=8)
+    bf.add_argument("--max-probe-runs", type=int, default=16)
+    bf.add_argument("--gt-ucb-floor", type=float, default=0.05)
+    bf.add_argument("--novel-genes-per-10mb-floor", type=float, default=1.5)
+    bf.add_argument("--rel-nt-gain-floor", type=float, default=0.01)
+    bf.add_argument("--patience", type=int, default=2)
+    bf.add_argument("--adaptive-stop", action="store_true", dest="adaptive_stop", default=True)
+    bf.add_argument("--no-adaptive-stop", action="store_false", dest="adaptive_stop")
+    bf.add_argument("--threads", type=int, default=_default_threads())
+    bf.add_argument("--state-dir", required=True)
+    bf.add_argument("--state-archive", help="output .focaloop.tar.zst state bundle")
+    bf.add_argument("--out-patched-fa", help="output accepted patched CDS FASTA(.zst)")
+    bf.add_argument("--out-provenance-tsv", help="output accepted provenance TSV(.zst)")
+    bf.add_argument("--out-frameshifts-tsv", help="output frameshift consensus TSV(.zst)")
+    bf.add_argument("--out-sra-runs-tsv", help="output per-run QC & trust-tier TSV")
+    bf.add_argument("--out-contam-hits-tsv", help="output Stage-2 contam_rejected / phylo_rejected TSV")
+    bf.add_argument("--out-summary-json", help="output summary JSON")
+    bf.add_argument("--out-report", help="output self-contained HTML report")
+    bf.set_defaults(func=cmd_backfillloop)
+
     q = sub.add_parser("query", help="instant follow-up comparison or curation on a saved Focaloop state bundle")
     q.add_argument("--state", "--state-dir", dest="state_dir", required=True, help="saved Focaloop state directory or .focaloop.tar.zst archive")
     q.add_argument("--args-json", help="optional JSON configfile containing contrast/actor/hypothesis/design")
@@ -1456,7 +1582,7 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--subject-col", default="", help="optional subject/participant column for repeated-measures blocked PERMANOVA")
     q.add_argument(
         "--mode",
-        choices=("auto", "contrast", "fst", "meta_assoc", "diversity", "strain_sharing", "curate", "decon", "gaps"),
+        choices=("auto", "contrast", "fst", "meta_assoc", "diversity", "strain_sharing", "curate", "decon", "gaps", "backfill"),
         default="auto",
     )
     q.add_argument("--alpha-budget", type=float, default=0.05)

@@ -89,6 +89,28 @@ def run_query(
                 "differential expression contrasts or population allele-frequency comparisons. "
                 "Provide a state bundle from Focaloop ExpressionLoop, VariationLoop, ChromatinLoop, MetaLoop, or AssemblyLoop."
             )
+        if eng == "backfillloop":
+            from .backfillloop.state_ops import run_backfillloop_warm_query
+
+            out_bf = run_backfillloop_warm_query(
+                state_dir=state_dir,
+                meta=meta,
+                contrast=contrast,
+                actor=actor,
+                out_table=out_table,
+                out_verdict=out_verdict,
+                hypothesis=hypothesis,
+                subset=subset,
+                alpha_budget=alpha_budget,
+                out_report=out_report,
+                out_state_archive=out_state_archive,
+                out_fasta=out_fasta,
+            )
+            if isinstance(out_bf, dict):
+                out_bf.setdefault("parent_bundle_sha256", input_sha)
+                out_bf.setdefault("lineage_note", LINEAGE_NOTE)
+                write_json(out_verdict, out_bf)
+            return out_bf
         if eng == "assemblyloop":
             from .assemblyloop.state_ops import run_assemblyloop_warm_query
 
