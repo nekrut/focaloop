@@ -1,5 +1,5 @@
 {% set name = "focaloop" %}
-{% set version = "0.5.6" %}
+{% set version = "0.5.7" %}
 
 package:
   name: {{ name|lower }}-suite
@@ -71,6 +71,7 @@ outputs:
       imports:
         - focaloop
         - focaloop.assemblyloop
+        - focaloop.backfillloop
         - focaloop.chromatinloop
         - focaloop.data_assets
         - focaloop.geneloop
@@ -88,6 +89,7 @@ outputs:
         - focaloop chrom-align --help >/dev/null
         - focaloop chromatinloop --help >/dev/null
         - focaloop metaloop --help >/dev/null
+        - focaloop backfillloop --help >/dev/null
         - focaloop query --help >/dev/null
         - '(glcore 2>&1 || true) | grep -q "usage: glcore"'
         - 'prep_unitigs_filt_adapt < /dev/null'

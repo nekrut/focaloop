@@ -1,6 +1,6 @@
 """Shared 5-stage Focaloop core schemas and next-horizon capability hooks."""
 
-__version__ = "0.5.6"
+__version__ = "0.5.7"
 
 from .hooks import (
     BaitHitSummary,

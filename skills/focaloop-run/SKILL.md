@@ -1,12 +1,12 @@
 ---
 name: focaloop-run
-description: Use when running a Focaloop 0.5.6 domain engine on the CLI or Galaxy (`expressionloop`, `variationloop`, `geneloop`, `assemblyloop`, `chrom-align`, `chromatinloop`, `metaloop`), or when exercising a legacy `.focaloop.yml` prototype via `focaloop run`.
-version: 0.5.6
+description: Use when running a Focaloop 0.5.7 domain engine on the CLI or Galaxy (`expressionloop`, `variationloop`, `geneloop`, `assemblyloop`, `chrom-align`, `chromatinloop`, `metaloop`), or when exercising a legacy `.focaloop.yml` prototype via `focaloop run`.
+version: 0.5.7
 ---
 
-# Running Focaloop 0.5.6 Domain Loops
+# Running Focaloop 0.5.7 Domain Loops
 
-Focaloop `0.5.6` provides six production domain engines plus standalone chromosome alignability (`chrom-align`) and warm-state interrogation (`query`). Every engine runs in `ghcr.io/nekrut/focaloop:0.5.6` and writes a self-contained `.focaloop.tar.zst` state archive for follow-up analysis in `focaloop query`.
+Focaloop `0.5.7` provides six production domain engines plus standalone chromosome alignability (`chrom-align`) and warm-state interrogation (`query`). Every engine runs in `ghcr.io/nekrut/focaloop:0.5.7` and writes a self-contained `.focaloop.tar.zst` state archive for follow-up analysis in `focaloop query`.
 
 ## Production Galaxy Tool IDs (`tools/focaloop/*.xml`)
 
