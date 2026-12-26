@@ -1,25 +1,33 @@
 """Run-aware, frame-preserving multi-contig codon consensus polishing for BackfillLoop.
 
-Implements the exact invariants specified in SQUINT v0.2.4:
-  1. Immutable native host DNA: bases that were A/C/G/T in `orig_seq` are NEVER altered.
+Implements the exact invariants specified in SQUINT v0.2.5:
+  1. Immutable native host DNA: bases that were A/C/G/T in `orig_seq` are NEVER altered,
+     and restored onto variable-length or upgraded scaffolds strictly via colinear,
+     codon-phase (`d % 3 == 0`), high-identity (`>= 0.96`), atomic stop-safe block
+     projection (zero extrapolation past frameshift scars and zero `!diag_ok` splitting).
   2. Complete codon-triplet sense voting: avoids synthesizing internal stop codons from
      incompatible single-base majorities (e.g., TAC + AAG -> TAG).
   3. Run-aware `ln(1 + ka)` weighting: takes max-`ka` vote per SRA run per codon so
      redundant unitigs from one deep library cannot outvote multiple independent runs.
   4. Intra-run high-`ka` deep override: lets a much deeper partial contig (`ka >= 3x`,
      `ka >= 25`) fix a low-depth (`ka < 15`) single-run bridge error.
-  5. Per-codon RLE confidence track (`N`, `U`, `1`, `2`, `M`) persisted in state archives.
+  5. Lossless 5-letter per-codon RLE confidence track (`N`, `U`, `L`, `S`, `M`) persisted
+     in state archives with zero digit collision.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 STOP_CODONS = frozenset({"TAA", "TAG", "TGA"})
 VALID_BASES = frozenset({"A", "C", "G", "T"})
+SUPPORT_RLE_CODES = frozenset({"N", "U", "L", "S", "M"})
+_RLE_FULL_RE = re.compile(r"^(?:[NULSM]\d+)*$")
+_RLE_TOKEN_RE = re.compile(r"([NULSM])(\d+)")
 
 
 def extract_run_accession(query_id: str, fallback: str = "") -> str:
@@ -43,7 +51,7 @@ def extract_run_accession(query_id: str, fallback: str = "") -> str:
 
 
 def rle_encode(chars: Sequence[str]) -> str:
-    """Compact run-length encoding for per-codon confidence tracks (e.g. 'N40M60N80')."""
+    """Compact lossless run-length encoding for 5-letter `{N, U, L, S, M}` codon tracks."""
     if not chars:
         return ""
     out: list[str] = []
@@ -60,6 +68,16 @@ def rle_encode(chars: Sequence[str]) -> str:
     return "".join(out)
 
 
+def parse_support_rle(rle: str) -> list[tuple[str, int]]:
+    """Losslessly decode a 5-letter `{N, U, L, S, M}` `support_rle` string into `(code, count)` runs."""
+    s = str(rle or "").strip()
+    if not s:
+        return []
+    if not _RLE_FULL_RE.fullmatch(s):
+        raise ValueError(f"Invalid support_rle string (expected ^[NULSM]\\d+$ runs): {rle!r}")
+    return [(code, int(cnt)) for code, cnt in _RLE_TOKEN_RE.findall(s)]
+
+
 def _count_internal_stops(seq: str) -> int:
     n = len(seq) // 3
     if n < 2:
@@ -67,56 +85,170 @@ def _count_internal_stops(seq: str) -> int:
     return sum(1 for i in range(0, (n - 1) * 3, 3) if seq[i : i + 3] in STOP_CODONS)
 
 
-def _align_native_mask(orig_seq: str, scaffold_seq: str) -> list[bool]:
-    """Return boolean mask `True` where `scaffold_seq[i]` is immutable native host DNA."""
+def _restore_and_mask_native_dna(
+    orig_seq: str,
+    scaffold_seq: str,
+    *,
+    restore_bases: bool = True,
+    kmer_size: int = 15,
+    max_anchor_gap: int = 45,
+    min_block_nt: int = 18,
+) -> tuple[str, list[bool]]:
+    """Project immutable native host genomic DNA onto `scaffold_seq` using strictly colinear,
+    codon-phase (`d % 3 == 0`), high-identity (`>= 0.96`), atomic stop-safe blocks.
+
+    Hard invariants:
+      - Zero extrapolation before the first exact anchor or past the last exact anchor in a run.
+      - Zero midpoint splitting or interpolation between runs on different diagonals (`d_1 != d_2`).
+      - Zero non-mod-3 projection when `len(scaffold_seq) % 3 == 0`.
+      - Atomic whole-block rollback if restoring native bases would increase internal stop codons.
+    """
     n = len(scaffold_seq)
-    if not orig_seq:
-        return [False] * n
-    if len(orig_seq) == n:
-        return [ch in VALID_BASES for ch in orig_seq]
-    # Variable-length exon splice or 5'/3' extension: lock longest matching prefix & suffix
-    # plus any exact interior anchor segments (`>= 18 nt`) that contain no 'N'.
+    if not orig_seq or n == 0:
+        return scaffold_seq, [False] * n
+
+    use_codon = (n % 3 == 0)
+    scaf = list(scaffold_seq)
     mask = [False] * n
-    min_l = min(len(orig_seq), n)
-    pref = 0
-    while pref < min_l and (orig_seq[pref] == scaffold_seq[pref] or orig_seq[pref] == "N"):
-        if orig_seq[pref] in VALID_BASES and orig_seq[pref] == scaffold_seq[pref]:
-            mask[pref] = True
-        pref += 1
-    suf = 0
-    while suf < min_l - pref:
-        oi = len(orig_seq) - 1 - suf
-        si = n - 1 - suf
-        if orig_seq[oi] == scaffold_seq[si] or orig_seq[oi] == "N":
-            if orig_seq[oi] in VALID_BASES and orig_seq[oi] == scaffold_seq[si]:
-                mask[si] = True
-            suf += 1
+    orig_stops = _count_internal_stops(scaffold_seq)
+
+    # Index exact k-mers on scaffold (capped at 16 occurrences to skip low-complexity repeats)
+    k = min(kmer_size, min_block_nt)
+    scaf_kpos: dict[str, list[int]] = defaultdict(list)
+    for pos in range(0, max(0, n - k + 1)):
+        km = scaffold_seq[pos : pos + k]
+        if "N" not in km and all(b in VALID_BASES for b in km):
+            locs = scaf_kpos[km]
+            if len(locs) <= 16:
+                locs.append(pos)
+
+    # Collect candidate atomic colinear blocks: (blen, eq, abs_d, x0, x1, y0, y1)
+    candidates: list[tuple[int, int, int, int, int, int, int]] = []
+    orig_len = len(orig_seq)
+    x = 0
+    while x < orig_len:
+        if orig_seq[x] not in VALID_BASES:
+            x += 1
+            continue
+        seg_s = x
+        while x < orig_len and orig_seq[x] in VALID_BASES:
+            x += 1
+        seg_e = x
+        if seg_e - seg_s < min_block_nt:
+            continue
+
+        # Collect exact anchor pairs `(ax, d)` sorted by `(d, ax)`
+        anchors_by_diag: dict[int, list[int]] = defaultdict(list)
+        if seg_e - seg_s >= k:
+            for ax in range(seg_s, seg_e - k + 1):
+                km = orig_seq[ax : ax + k]
+                locs = scaf_kpos.get(km)
+                if not locs or len(locs) > 16:
+                    continue
+                for ay in locs:
+                    d = ay - ax
+                    if use_codon and (d % 3 != 0):
+                        continue
+                    anchors_by_diag[d].append(ax)
+
+        for d, ax_list in anchors_by_diag.items():
+            ax_list.sort()
+            # Partition into maximal contiguous colinear runs with step gap <= max_anchor_gap
+            run_s = ax_list[0]
+            run_e = ax_list[0] + k
+            for ax_cur in ax_list[1:]:
+                if ax_cur - (run_e - k) <= max_anchor_gap:
+                    run_e = max(run_e, ax_cur + k)
+                else:
+                    _eval_colinear_run(
+                        orig_seq, scaffold_seq, seg_s, seg_e, run_s, run_e, d,
+                        use_codon, min_block_nt, candidates,
+                    )
+                    run_s = ax_cur
+                    run_e = ax_cur + k
+            _eval_colinear_run(
+                orig_seq, scaffold_seq, seg_s, seg_e, run_s, run_e, d,
+                use_codon, min_block_nt, candidates,
+            )
+
+    # Apply longest / highest-identity / smallest-|d| non-overlapping colinear blocks atomically.
+    # Both `mask` (scaffold coordinates) AND `orig_used` (host genomic coordinates) are 1-to-1
+    # so a tandem-repeat host segment can NEVER stamp itself across an 'N' gap or duplicate copy!
+    orig_used = [False] * orig_len
+    candidates.sort(key=lambda r: (-r[0], -r[1], r[2], r[5], r[3]))
+    for blen, _, _, x0, x1, y0, y1 in candidates:
+        if any(mask[y0:y1]) or any(orig_used[x0:x1]):
+            continue
+        if restore_bases:
+            prev_block = scaf[y0:y1]
+            orig_block = list(orig_seq[x0:x1])
+            if prev_block != orig_block:
+                scaf[y0:y1] = orig_block
+                if use_codon and _count_internal_stops("".join(scaf)) > orig_stops:
+                    scaf[y0:y1] = prev_block
+                    continue
         else:
-            break
-    # Anchor any interior native blocks of >= 18 nt if variable-length splice occurred mid-gene
-    if pref + suf < min_l:
-        k_pos: dict[str, int] = {}
-        for pos in range(pref, max(pref, n - suf - 17), 3):
-            km = scaffold_seq[pos : pos + 18]
-            if "N" not in km and km not in k_pos:
-                k_pos[km] = pos
-        i = pref
-        end_o = len(orig_seq) - suf - 17
-        while i < end_o:
-            km = orig_seq[i : i + 18]
-            if "N" not in km and km in k_pos:
-                sp = k_pos[km]
-                j = 0
-                while i + j < len(orig_seq) - suf and sp + j < n - suf:
-                    if orig_seq[i + j] in VALID_BASES and orig_seq[i + j] == scaffold_seq[sp + j]:
-                        mask[sp + j] = True
-                        j += 1
-                    else:
-                        break
-                i += max(18, j)
-            else:
-                i += 1
-    return mask
+            # Non-destructive mask-only mode requires exact equality with scaffold
+            if scaf[y0:y1] != list(orig_seq[x0:x1]):
+                continue
+        for pos in range(y0, y1):
+            mask[pos] = True
+        for opos in range(x0, x1):
+            orig_used[opos] = True
+
+    return "".join(scaf), mask
+
+
+def _eval_colinear_run(
+    orig_seq: str,
+    scaffold_seq: str,
+    seg_s: int,
+    seg_e: int,
+    run_s: int,
+    run_e: int,
+    d: int,
+    use_codon: bool,
+    min_block_nt: int,
+    out_candidates: list[tuple[int, int, int, int, int, int, int]],
+) -> None:
+    x0 = max(seg_s, run_s)
+    x1 = min(seg_e, run_e)
+    n = len(scaffold_seq)
+    y0 = x0 + d
+    y1 = x1 + d
+    if y0 < 0:
+        shift = -y0
+        x0 += shift
+        y0 = 0
+    if y1 > n:
+        shift = y1 - n
+        x1 -= shift
+        y1 = n
+    if use_codon:
+        rem0 = y0 % 3
+        if rem0:
+            adj = 3 - rem0
+            x0 += adj
+            y0 += adj
+        rem1 = y1 % 3
+        if rem1:
+            x1 -= rem1
+            y1 -= rem1
+    blen = x1 - x0
+    if blen < min_block_nt or y1 <= y0:
+        return
+    # Require all scaffold bases in [y0..y1) to be valid ACGT and gapless id >= 0.96
+    mm = 0
+    max_mm = (blen * 4 + 80) // 100
+    for i in range(blen):
+        sb = scaffold_seq[y0 + i]
+        if sb not in VALID_BASES:
+            return
+        if orig_seq[x0 + i] != sb:
+            mm += 1
+            if mm > max_mm:
+                return
+    out_candidates.append((blen, blen - mm, abs(d), x0, x1, y0, y1))
 
 
 @dataclass(frozen=True)
@@ -138,7 +270,7 @@ class CodonConsensusAccumulator:
         self,
         orig_seq: str,
         *,
-        max_hits: int = 32,
+        max_hits: int = 128,
         min_ka_high_tier: float = 10.0,
         min_overlap_nt: int = 45,
         min_local_identity: float = 0.97,
@@ -209,12 +341,17 @@ class CodonConsensusAccumulator:
             added += 1
         return added
 
-    def polish_and_summarize(self, polish_enabled: bool = True) -> ConsensusResult:
-        scaf = self.scaffold_seq
-        n = len(scaf)
+    def polish_and_summarize(
+        self,
+        polish_enabled: bool = True,
+        *,
+        fallback_run_acc: str = "",
+    ) -> ConsensusResult:
+        raw_scaf = self.scaffold_seq
+        n = len(raw_scaf)
         if n == 0 or n % 3 != 0:
             return ConsensusResult(
-                polished_seq=scaf,
+                polished_seq=raw_scaf,
                 n_corroborating_runs=0,
                 n_corroborating_contigs=0,
                 multi_run_covered_nt=0,
@@ -224,7 +361,12 @@ class CodonConsensusAccumulator:
                 support_rle="",
             )
 
-        native_mask = _align_native_mask(self.orig_seq, scaf)
+        # Strictly restore & lock immutable native host genomic DNA via colinear codon-phase blocks
+        scaf, native_mask = _restore_and_mask_native_dna(
+            self.orig_seq,
+            raw_scaf,
+            restore_bases=polish_enabled,
+        )
         n_cod = n // 3
 
         # Build codon-strided exact 15-mer index on scaffold
@@ -313,7 +455,7 @@ class CodonConsensusAccumulator:
         multi_run_codons = 0
         rescued_ka_sum = 0.0
         rescued_ka_n = 0
-        n_polished_nt = 0
+        n_polished_nt = sum(1 for a, b in zip(raw_scaf, scaf) if a != b)
 
         for k in range(n_cod):
             tp = k * 3
@@ -353,13 +495,12 @@ class CodonConsensusAccumulator:
                         chosen_cod = best_cod
 
             if chosen_cod != cur_cod:
-                # Re-verify native bases on partial boundary codon are untouched
                 for o in range(3):
                     if not native_mask[tp + o] and polished[tp + o] != chosen_cod[o]:
                         polished[tp + o] = chosen_cod[o]
                         n_polished_nt += 1
 
-            # Track support code for the final chosen codon
+            # Track lossless 5-letter support code for the final chosen codon
             agree_runs = [rka for rka, rcod in rv.values() if rcod == chosen_cod]
             if len(agree_runs) >= 2:
                 rle_chars.append("M")
@@ -368,24 +509,30 @@ class CodonConsensusAccumulator:
                 rescued_ka_n += 1
             elif len(agree_runs) == 1:
                 mka = agree_runs[0]
-                rle_chars.append("2" if mka >= self.min_ka_high_tier else "1")
+                rle_chars.append("S" if mka >= self.min_ka_high_tier else "L")
                 rescued_ka_sum += mka
                 rescued_ka_n += 1
             else:
-                rle_chars.append("1")
+                rle_chars.append("L")
 
         out_seq = "".join(polished)
-        # Hard safety check: if any unexpected internal stop appeared, fall back to unpolished scaffold
-        if len(out_seq) != n or _count_internal_stops(out_seq) > _count_internal_stops(scaf):
-            out_seq = scaf
+        # Hard safety check: if any unexpected internal stop appeared, fall back to unpolished raw scaffold
+        if len(out_seq) != n or _count_internal_stops(out_seq) > _count_internal_stops(raw_scaf):
+            out_seq = raw_scaf
             n_polished_nt = 0
+
+        n_runs_out = len(mapped_runs)
+        n_contigs_out = len(mapped_contigs)
+        if rescued_codons > 0 and n_runs_out == 0 and fallback_run_acc:
+            n_runs_out = 1
+            n_contigs_out = max(1, n_contigs_out)
 
         multi_run_nt = multi_run_codons * 3
         rescued_nt = rescued_codons * 3
         return ConsensusResult(
             polished_seq=out_seq,
-            n_corroborating_runs=len(mapped_runs),
-            n_corroborating_contigs=len(mapped_contigs),
+            n_corroborating_runs=n_runs_out,
+            n_corroborating_contigs=n_contigs_out,
             multi_run_covered_nt=multi_run_nt,
             multi_run_frac=round(multi_run_nt / float(rescued_nt), 4) if rescued_nt > 0 else 0.0,
             n_polished_nt=n_polished_nt,

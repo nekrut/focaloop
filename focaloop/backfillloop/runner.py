@@ -343,6 +343,17 @@ def run_backfillloop(
     except Exception:
         squint_ver = "unknown"
 
+    try:
+        srch_help = subprocess.check_output(
+            [squint_exe, "search", "--help"], text=True, stderr=subprocess.STDOUT
+        )
+    except Exception:
+        srch_help = ""
+    supports_native_targets = (
+        "--native-targets" in srch_help and "--polish-consensus" in srch_help
+    )
+    supports_min_ka_unanchored = "--min-ka-unanchored" in srch_help
+
     tax = _load_taxonomy(taxonomy_tsv)
     defective_orig = read_fa(defective_fa)
     self_anchor_path = Path(self_anchor_fa) if self_anchor_fa else Path(defective_fa)
@@ -610,6 +621,10 @@ def run_backfillloop(
                     ])
                 if has_self_anchor:
                     srch_cmd.extend(["--self-anchor", str(self_anchor_path)])
+                if min_ka_unanchored > 0.0 and supports_min_ka_unanchored:
+                    srch_cmd.extend(["--min-ka-unanchored", str(min_ka_unanchored)])
+                if polish_consensus and supports_native_targets:
+                    srch_cmd.extend(["--polish-consensus", "--native-targets", str(defective_fa)])
                 if c_bytes > 0:
                     srch_cmd.extend(["--contam-db", str(contam_sub)])
                     if allow_same_ord:
@@ -704,7 +719,10 @@ def run_backfillloop(
                                 min_ka_unanchored=min_ka_unanchored,
                             )
                             if added > 0:
-                                cres = consensus_acc[gid].polish_and_summarize(polish_enabled=polish_consensus)
+                                cres = consensus_acc[gid].polish_and_summarize(
+                                    polish_enabled=polish_consensus,
+                                    fallback_run_acc=str((best_prov.get(gid) or {}).get("source_run") or acc),
+                                )
                                 current_seqs[gid] = cres.polished_seq
                                 prev_p = best_prov[gid]
                                 prev_runs = [x for x in str(prev_p.get("supporting_runs") or "").split(",") if x]
@@ -760,7 +778,10 @@ def run_backfillloop(
                         min_margin=min_margin,
                         min_ka_unanchored=min_ka_unanchored,
                     )
-                    cres = acc_obj.polish_and_summarize(polish_enabled=polish_consensus)
+                    cres = acc_obj.polish_and_summarize(
+                        polish_enabled=polish_consensus,
+                        fallback_run_acc=str((best_prov.get(gid) or {}).get("source_run") or acc),
+                    )
 
                     gain_delta = after_non_n - prev_non_n
                     total_gain = after_non_n - m["orig_non_n"]

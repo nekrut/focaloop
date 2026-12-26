@@ -17,6 +17,7 @@ from focaloop.backfillloop import (
     TissueBioProjectBandit,
     classify_sex,
     classify_tissue_bucket,
+    parse_support_rle,
     run_backfillloop,
 )
 from focaloop.ops import run_query
@@ -310,7 +311,7 @@ def test_min_ka_unanchored_and_warm_query_support_contrasts(tmp_path: Path):
             "assembly": "SYN1", "order": "Primates", "gene_id": "G_LOW", "tier": "rescued_anchored",
             "net_gain_nt": 30, "ka": 6.5, "mdl_gain_nats": 80.0, "n_supporting_waves": 1,
             "n_corroborating_runs": 1, "n_corroborating_contigs": 1, "multi_run_covered_nt": 0,
-            "multi_run_frac": 0.0, "n_polished_nt": 0, "mean_rescued_ka": 6.5, "support_rle": "N40110N60",
+            "multi_run_frac": 0.0, "n_polished_nt": 0, "mean_rescued_ka": 6.5, "support_rle": "N40L10N60",
         },
     ]).to_parquet(state_dir / "provenance.parquet", index=False)
     for fn in ("sra_runs.parquet", "sra_contam_hits.parquet", "frameshifts.parquet", "wave_telemetry.parquet"):
@@ -360,3 +361,71 @@ def test_ingest_hits_enforces_min_ka_unanchored():
     assert added == 2
     res = acc.polish_and_summarize(polish_enabled=True)
     assert res.n_corroborating_runs == 2
+
+
+def test_parse_support_rle_lossless_five_letter_nulsm():
+    rle = "N40M15S5L3U2N10"
+    parsed = parse_support_rle(rle)
+    assert parsed == [("N", 40), ("M", 15), ("S", 5), ("L", 3), ("U", 2), ("N", 10)]
+    assert sum(c for _, c in parsed) == 75
+    # Verify legacy digit codes and unknown letters are rejected
+    with pytest.raises(ValueError):
+        parse_support_rle("110")
+    with pytest.raises(ValueError):
+        parse_support_rle("N40X5")
+    # Demonstrate why the old format was ambiguous vs the new 5-letter format:
+    # "N30M1515N30" parses as M=1515 (losing M=15, L=5), whereas "N30M15L5N30" is exact.
+    assert parse_support_rle("N30M15L5N30") == [("N", 30), ("M", 15), ("L", 5), ("N", 30)]
+
+
+def test_multiwave_kif5c_paralog_upgrade_never_retains_wave1_rna():
+    # True ortholog (120 codons = 360 nt); native genomic host has only 48 nt (16 codons) at 5' end
+    true_cds = _make_clean_cds(120)
+    orig_def = true_cds[:48] + ("N" * (len(true_cds) - 48))
+
+    # Build a 75%-identity paralog across [48..360) by mutating every 3rd base (keeping frame intact)
+    alt_map = {"A": "G", "G": "A", "C": "T", "T": "C"}
+    wave1_paralog = list(true_cds)
+    for i in range(48, len(true_cds) - 3):
+        if i % 3 == 2:
+            wave1_paralog[i] = alt_map[wave1_paralog[i]]
+    wave1_seq = "".join(wave1_paralog)
+
+    acc = CodonConsensusAccumulator(orig_def)
+    # Wave 1 filled with paralog
+    acc.update_scaffold(wave1_seq)
+    acc.ingest_hits([_mk_hit("SRR_W1_1", 20.0, wave1_seq, tier="rescued_guide_only")])
+    # Wave 2 upgraded scaffold to true full-length ortholog -> 0 paralog bases may survive
+    acc.update_scaffold(true_cds)
+    acc.ingest_hits([_mk_hit("SRR_W2_1", 120.0, true_cds, tier="rescued_guide_only")])
+
+    res = acc.polish_and_summarize(polish_enabled=True, fallback_run_acc="SRR_W2")
+    assert res.polished_seq == true_cds
+    assert res.support_rle.startswith("N16")
+    assert parse_support_rle(res.support_rle)[0] == ("N", 16)
+    assert sum(c for _, c in parse_support_rle(res.support_rle)) == 120
+
+
+def test_native_block_projection_rejects_frameshift_tail_and_repeat_duplication():
+    from focaloop.backfillloop.consensus import _restore_and_mask_native_dna
+
+    true_cds = _make_clean_cds(120)
+    # Case A (NKX6-1 / KCNQ1): -2 bp frameshift deletion at nt 120 shifts tail onto d=+2 (d % 3 != 0)
+    fs_def = true_cds[:120] + "NNNN" + true_cds[122:]  # length 362, tail shifted +2
+    restored_a, mask_a = _restore_and_mask_native_dna(fs_def, true_cds, restore_bases=True)
+    assert restored_a == true_cds
+    assert all(mask_a[:120])
+    assert not any(mask_a[120:])  # ZERO extrapolation across frameshift scar!
+
+    # Case B (DEAF1 / ZNF622): 18-bp repeat deletion inside orig_def -> distinct diagonals d=0 and d=+18
+    rep_def = true_cds[:120] + true_cds[138:]
+    # Mutate 1 native base at nt 30 in scaffold to prove genuine colinear host base IS restored
+    scaf_b = true_cds[:30] + "G" + true_cds[31:]
+    restored_b, mask_b = _restore_and_mask_native_dna(rep_def, scaf_b, restore_bases=True)
+    assert len(restored_b) == len(true_cds)
+    assert restored_b[30] == true_cds[30]   # host DNA restored inside colinear d=0 block
+    assert restored_b[120:] == true_cds[120:]  # zero tandem duplication or shift
+    assert all(mask_b[:120])
+    assert not any(mask_b[120:138])         # deleted span stays unlocked
+    assert all(mask_b[138:])                # colinear mod-3 downstream block stays locked
+
