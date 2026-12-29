@@ -495,11 +495,11 @@ def test_g8_galaxy25_config_upload_routing_setup_and_legacy_blueprints(tmp_path:
     assert "/cvmfs:/cvmfs:ro" in setup_txt
     assert "config/tool_data_table_conf.xml" in setup_txt
     assert "GALAXY_ASSEMBLY_MEMORY_MB" in setup_txt
-    assert "0.5.8" in setup_txt and "0.5.0" not in setup_txt
+    assert "0.5.6" in setup_txt and "0.5.0" not in setup_txt
 
-    # Deploy README checks: accurate 0.5.8 docs, no galaxyproject:0.3.0, no Galaxy 27.0 claims, no max_upload_size
+    # Deploy README checks: accurate 0.5.6 docs, no galaxyproject:0.3.0, no Galaxy 27.0 claims, no max_upload_size
     deploy_md = (REPO_ROOT / "galaxy" / "README_galaxy25_deploy.md").read_text(encoding="utf-8")
-    assert "ghcr.io/nekrut/focaloop:0.5.8" in deploy_md
+    assert "ghcr.io/nekrut/focaloop:0.5.6" in deploy_md
     assert "galaxyproject/focaloop" not in deploy_md
     assert "Galaxy 27.0" not in deploy_md
     assert "max_upload_size" not in deploy_md
@@ -526,7 +526,7 @@ def test_g8_galaxy25_config_upload_routing_setup_and_legacy_blueprints(tmp_path:
     except ImportError:
         import tomli as tomllib  # type: ignore[no-redef]
     pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproj["project"]["version"] == "0.5.8"
+    assert pyproj["project"]["version"] == "0.5.6"
     assert pyproj["project"]["license"] == "MIT"
     assert set(pyproj["project"]["license-files"]) >= {"LICENSE", "DATA_LICENSES.md"}
     assert "focaloop.metaloop.data" not in pyproj["tool"]["setuptools"]["packages"]
@@ -577,21 +577,24 @@ def test_g2_g9_ci_container_bioconda_and_data_licenses() -> None:
     assert "fastga" in dep_map and tuple(int(x) for x in dep_map["fastga"].split(".")[:2]) >= (1, 5)
 
     macros_root = ET.parse(REPO_ROOT / "tools" / "focaloop" / "macros.xml").getroot()
-    container_only = {"focaloop": "0.5.8", "hifiasm": "0.25.0", "compleasm": "0.2.10", "kallisto": "0.51.1"}
+    container_only = {"focaloop": "0.5.6", "hifiasm": "0.25.0", "compleasm": "0.2.10", "kallisto": "0.51.1"}
     for req_el in macros_root.findall(".//requirement[@type='package']"):
         rpkg = (req_el.text or "").strip()
-        rver = (req_el.attrib.get("version") or "").strip().replace("@TOOL_VERSION@", "0.5.8")
+        rver = (req_el.attrib.get("version") or "").strip().replace("@TOOL_VERSION@", "0.5.6")
         assert rpkg != "xsra", "Nonexistent Bioconda package 'xsra' must not appear in macros.xml"
         if rpkg in container_only:
             assert rver == container_only[rpkg]
         else:
             assert dep_map.get(rpkg) == rver, f"macros.xml {rpkg}={rver} != environment.yml {dep_map.get(rpkg)}"
 
-    # C. Dockerfile & Apptainer.def: kraken2 + FastGA smoke tests, pinned 40-char hifiasm commit SHA, stamp_prebuilt_directory, LicenseRef-Mixed-MIT-GPL-CCBY-NC
+    # C. Dockerfile & Apptainer.def: kraken2 + FastGA + SQUINT smoke tests, pinned 40-char commit SHAs, stamp_prebuilt_directory, LicenseRef-Mixed-MIT-GPL-CCBY-NC
     for cfile in (REPO_ROOT / "container" / "Dockerfile", REPO_ROOT / "container" / "Apptainer.def"):
         ctxt = cfile.read_text(encoding="utf-8")
         assert "kraken2 --version" in ctxt
         assert "FastGA" in ctxt
+        assert "8b79304b0b881c364ab3d8388a1a8701aed39289" in ctxt
+        assert "squint -V" in ctxt
+        assert "focaloop backfillloop --help" in ctxt
         assert "LicenseRef-Mixed-MIT-GPL-CCBY-NC" in ctxt
         assert "DATA_LICENSES.md" in ctxt
         assert "stamp_prebuilt_directory" in ctxt
@@ -620,7 +623,7 @@ def test_g2_g9_ci_container_bioconda_and_data_licenses() -> None:
     for spec in DATA_ASSETS.values():
         assert spec.key in dl_txt, f"External data asset {spec.key} undocumented in DATA_LICENSES.md"
         assert spec.sha256 in dl_txt, f"External data asset SHA-256 missing for {spec.key} in DATA_LICENSES.md"
-    for ext_asset in ("Tiberius", "hifiasm", "xsra", "Themisto", "MetaPhlAn 4", "ChocoPhlAn", "BUSCO", "OrthoDB"):
+    for ext_asset in ("Tiberius", "hifiasm", "xsra", "SQUINT", "8b79304b0b881c364ab3d8388a1a8701aed39289", "Themisto", "MetaPhlAn 4", "ChocoPhlAn", "BUSCO", "OrthoDB"):
         assert ext_asset in dl_txt
 
     # E. packaging/bioconda/meta.yaml + build.sh multi-output split validity, MIT license, stdlib('c'), headerpad, no xsra
@@ -628,14 +631,14 @@ def test_g2_g9_ci_container_bioconda_and_data_licenses() -> None:
     build_sh_path = REPO_ROOT / "packaging" / "bioconda" / "build.sh"
     assert meta_path.is_file() and build_sh_path.is_file()
     meta_raw = meta_path.read_text(encoding="utf-8")
-    assert '{% set version = "0.5.8" %}' in meta_raw
+    assert '{% set version = "0.5.6" %}' in meta_raw
     assert "stdlib('c')" in meta_raw
     rendered = re.sub(r"\{%.*?%\}", "", meta_raw)
-    rendered = rendered.replace("{{ name|lower }}", "focaloop").replace("{{ version }}", "0.5.8")
+    rendered = rendered.replace("{{ name|lower }}", "focaloop").replace("{{ version }}", "0.5.6")
     rendered = re.sub(r"\{\{.*?\}\}", "conda_macro", rendered)
     meta_doc = yaml.safe_load(rendered)
     assert meta_doc["package"]["name"] == "focaloop-suite"
-    assert meta_doc["package"]["version"] == "0.5.8"
+    assert meta_doc["package"]["version"] == "0.5.6"
     assert meta_doc["about"]["license"] == "MIT"
 
     outputs = meta_doc["outputs"]

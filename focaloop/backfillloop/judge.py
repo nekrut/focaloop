@@ -25,6 +25,16 @@ class WaveEvaluation:
     low_yield_streak: int
 
 
+def _compute_good_turing(gene_wave_counts: dict[str, int]) -> tuple[int, int, float, float]:
+    tot_obs = sum(gene_wave_counts.values())
+    f1 = sum(1 for c in gene_wave_counts.values() if c == 1)
+    if tot_obs <= 0:
+        return 0, 0, 1.0, 1.0
+    p0 = max(0.0, min(1.0, f1 / float(tot_obs)))
+    ucb = max(0.0, min(1.0, (f1 + 1.96 * math.sqrt(f1 + 1.0)) / float(tot_obs)))
+    return f1, tot_obs, p0, ucb
+
+
 class GoodTuringBackfillJudge:
     """Stops streaming early once marginal Dark Exome recovery saturates, or expands past K=5."""
 
@@ -56,10 +66,7 @@ class GoodTuringBackfillJudge:
 
     def record_non_pass(self, remaining_candidates: int) -> WaveEvaluation:
         self.probed_runs += 1
-        tot_obs = sum(self._gene_wave_counts.values())
-        f1 = sum(1 for c in self._gene_wave_counts.values() if c == 1)
-        p0 = f1 / float(max(1, tot_obs)) if tot_obs > 0 else 1.0
-        ucb = (f1 + 1.96 * math.sqrt(f1 + 1.0)) / float(max(1, tot_obs)) if tot_obs > 0 else 1.0
+        f1, tot_obs, p0, ucb = _compute_good_turing(self._gene_wave_counts)
 
         stop = False
         reason = "continue"
@@ -104,10 +111,7 @@ class GoodTuringBackfillJudge:
             self._gene_wave_counts[gid] = self._gene_wave_counts.get(gid, 0) + 1
         self._cumulative_gain_nt += max(0, int(delta_net_gain_nt))
 
-        tot_obs = sum(self._gene_wave_counts.values())
-        f1 = sum(1 for c in self._gene_wave_counts.values() if c == 1)
-        p0 = f1 / float(max(1, tot_obs)) if tot_obs > 0 else 1.0
-        ucb = (f1 + 1.96 * math.sqrt(f1 + 1.0)) / float(max(1, tot_obs)) if tot_obs > 0 else 1.0
+        f1, tot_obs, p0, ucb = _compute_good_turing(self._gene_wave_counts)
 
         wave_mb = max(0.1, float(wave_compressed_bytes) / 1e6)
         slope_10mb = float(delta_new_genes) / (wave_mb / 10.0)
@@ -124,12 +128,21 @@ class GoodTuringBackfillJudge:
 
         stop = False
         reason = "continue"
-        if unsettled_targets <= 0 and uncovered_frameshifts <= 0:
+        if (
+            self.adaptive_stop
+            and self.pass_waves >= self.min_pass_waves
+            and unsettled_targets <= 0
+            and uncovered_frameshifts <= 0
+        ):
             stop = True
             reason = "all_targets_settled"
-        elif self.adaptive_stop and self.pass_waves >= self.min_pass_waves and self.low_yield_streak >= self.patience:
+        elif (
+            self.adaptive_stop
+            and self.pass_waves >= self.min_pass_waves
+            and self.low_yield_streak >= self.patience
+        ):
             stop = True
-            reason = "converged_good_turing"
+            reason = "converged_good_turing" if len(self._gene_wave_counts) > 0 else "no_patches_plateau"
         elif self.pass_waves >= self.max_pass_waves:
             stop = True
             reason = "max_pass_waves"

@@ -755,6 +755,7 @@ def cmd_backfillloop(a: argparse.Namespace) -> int:
             phylo_idx_json=a.phylo_idx_json,
             fs_in_jsonl=a.fs_in_jsonl,
             runs_json=a.runs_json,
+            allow_local_manifest_paths=a.allow_local_manifest_paths,
             scientific_name=a.scientific_name,
             tax_id=a.tax_id,
             enable_ena=not a.no_ena,
@@ -822,8 +823,13 @@ def cmd_query(a: argparse.Namespace) -> int:
         design = design or payload.get("design") or None
         subset = subset or payload.get("subset") or None
         subject_col = subject_col or payload.get("subject_col") or ""
-    if not contrast and a.mode in ("curate", "decon", "gaps"):
-        contrast = {"curate": "agp:summary", "decon": "decon:all", "gaps": "gaps:all"}[a.mode]
+    if not contrast and a.mode in ("curate", "decon", "gaps", "backfill"):
+        contrast = {
+            "curate": "agp:summary",
+            "decon": "decon:all",
+            "gaps": "gaps:all",
+            "backfill": "patches:summary",
+        }[a.mode]
     if not contrast:
         _err("--contrast is required (via CLI flags or --args-json)")
         return EXIT_ERROR
@@ -1531,6 +1537,12 @@ def build_parser() -> argparse.ArgumentParser:
     bf.add_argument("--phylo-idx-json", default=None, help="optional byte-offset JSON index for --phylo-fa")
     bf.add_argument("--fs-in-jsonl", default=None, help="optional frameshift locus adjudication input JSONL")
     bf.add_argument("--runs-json", default=None, help="seed JSON list (or dict with 'runs') of candidate Logan SRA runs")
+    bf.add_argument(
+        "--allow-local-manifest-paths",
+        action="store_true",
+        default=False,
+        help="allow local filesystem paths (local_path) in --runs-json on CLI",
+    )
     bf.add_argument("--scientific-name", default="", help="binomial scientific name for ENA tissue/sex discovery")
     bf.add_argument("--tax-id", default="", help="NCBI taxonomy ID fallback for ENA discovery")
     bf.add_argument("--no-ena", action="store_true", help="skip live ENA API discovery and use --runs-json verbatim")

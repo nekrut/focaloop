@@ -2,7 +2,7 @@
 
 Focaloop's Python, C99/OpenMP, Galaxy XML, and shell source code is distributed strictly under the **MIT License** (see `LICENSE`). Starting with `v0.5.4`, the Python source distribution, built wheels, git source tree, and Bioconda packages contain **zero non-MIT data files** and carry the SPDX license identifier `MIT`.
 
-Compact optional biological reference panels for MetaLoop and AssemblyLoop (`~50 MiB` total) are distributed separately as an optional GitHub Release archive (`focaloop-data-v0.5.4.tar.zst`) fetched on demand via `focaloop fetch-data` or mounted via `FOCALOOP_DATA_DIR`. The standalone container image (`ghcr.io/nekrut/focaloop:0.5.8`) additionally bundles precompiled GPL and open-source bioinformatics tools alongside neural-network model weights and carries `LicenseRef-Mixed-MIT-GPL-CCBY-NC`.
+Compact optional biological reference panels for MetaLoop and AssemblyLoop (`~50 MiB` total) are distributed separately as an optional GitHub Release archive (`focaloop-data-v0.5.4.tar.zst`) fetched on demand via `focaloop fetch-data` or mounted via `FOCALOOP_DATA_DIR`. The standalone container image (`ghcr.io/nekrut/focaloop:0.5.6`) additionally bundles precompiled GPL and open-source bioinformatics tools alongside neural-network model weights and carries `LicenseRef-Mixed-MIT-GPL-CCBY-NC`.
 
 Every public-domain sequence snippet kept in the source tree, every member of the optional external data archive, and every compiled third-party executable in the standalone container is listed below with its SHA-256 checksum, upstream provenance, release version, and license terms.
 
@@ -39,7 +39,7 @@ The optional external reference archive `focaloop-data-v0.5.4.tar.zst` (SHA-256 
 
 ---
 
-## 3. Standalone Container Assets (`ghcr.io/nekrut/focaloop:0.5.8`)
+## 3. Standalone Container Assets (`ghcr.io/nekrut/focaloop:0.5.6`)
 
 The container image built from `container/Dockerfile` and `container/Apptainer.def` additionally bundles the following upstream software and model weights:
 
@@ -49,6 +49,7 @@ The container image built from `container/Dockerfile` and `container/Apptainer.d
 | **Tiberius Clade Model Weights** (`tiberius_weights_v2`, `tiberius_nosm_weights_v2`, `vertebrates_weights`, `insecta_unmasked_v2`, `angiosperms_weights`, `fungi_weights`, `chlorophyta_weights`, `diatoms_weights`) | v2 (2024–2025) | `https://bioinf.uni-greifswald.de/bioinf/tiberius/models/` | MIT License (University of Greifswald, Gabriel et al. 2024) |
 | **`hifiasm` (single-pass streaming fork)** | `a8b131bd6e950db384658ea09076d31291b821dc` (`feat/single-pass-stream`, based on `0.25.0`) | `https://github.com/nekrut/hifiasm` (upstream `https://github.com/chhylp123/hifiasm`) | MIT License |
 | **`xsra`** | `0.2.29` | `https://crates.io/crates/xsra` | MIT License |
+| **SQUINT** (`squint` Rust binary) | `v0.2.5` (`8b79304b0b881c364ab3d8388a1a8701aed39289`) | `https://github.com/veg/squint` | MIT License (Sergei L. Kosakovsky Pond) |
 | **`kallisto` (standalone Linux binary)** | `v0.51.1` | `https://github.com/pachterlab/kallisto` | BSD-2-Clause License |
 | **Themisto** | `v3.2.2` | `https://github.com/algbio/themisto` | GNU General Public License v2.0 (`GPL-2.0-only`) |
 | **Bioconda & conda-forge runtime packages** | Pinned in `container/environment.yml` | `https://bioconda.github.io/` and `https://conda-forge.org/` | Individual open-source and academic package licenses per Bioconda and conda-forge metadata: MIT / BSD (`minimap2`, `samtools`, `htslib`, `strobealign`, `bwa-mem2`, `miniprot`, `stringtie`, `yahs`, `yak`, `pretextmap`, `salmon`, `piscem`, `sylph`, `skani`, `mmseqs2`, `mafft`, `fastga`, `compleasm`, `hmmer`, `infernal`, `pydeseq2`), GPL-2.0 / GPL-3.0 (`bwa`, `bcftools`, `bowtie2`, `hisat2`, `diamond`, `tantan`, `kraken2`, `megahit`, `spades`, `fasttree`, `trnascan-se`, `barrnap`), JGI/LBNL Academic and Research License (`metabat2`), and UCSC Genome Browser Kent utilities academic/non-commercial license (`ucsc-bedgraphtobigwig`, `ucsc-bigwigtowig`) |
@@ -67,3 +68,4 @@ The container image built from `container/Dockerfile` and `container/Apptainer.d
 - **CARD / ARO & argNorm:** Alcock BP et al. (2023). CARD 2023: expanded curation, support for machine learning, and resistome prediction at the Comprehensive Antibiotic Resistance Database. *Nucleic Acids Research* 51(D1):D690–D699 (Academic and non-commercial research license).
 - **VFDB:** Liu B et al. (2022). VFDB 2022: a general classification scheme for bacterial virulence factors. *Nucleic Acids Research* 50(D1):D912–D917 (Academic and non-commercial research attribution).
 - **Tiberius:** Gabriel L, Becker F, Hoff KJ, Stanke M (2024). Tiberius: end-to-end deep learning with an HMM for gene prediction. *Bioinformatics* 40(12):btae685 (MIT License).
+- **SQUINT:** Kosakovsky Pond SL (2025–2026). SQUINT (`v0.2.5`, commit `8b79304b0b881c364ab3d8388a1a8701aed39289`), `https://github.com/veg/squint` (MIT License).

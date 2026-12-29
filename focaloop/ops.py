@@ -89,7 +89,12 @@ def run_query(
                 "differential expression contrasts or population allele-frequency comparisons. "
                 "Provide a state bundle from Focaloop ExpressionLoop, VariationLoop, ChromatinLoop, MetaLoop, or AssemblyLoop."
             )
+        eff_mode_req = (mode or "auto").strip().lower()
         if eng == "backfillloop":
+            if eff_mode_req not in ("auto", "backfill"):
+                raise ValueError(
+                    f"Mode {mode!r} is not valid for BackfillLoop state bundles (use --mode auto or --mode backfill)."
+                )
             from .backfillloop.state_ops import run_backfillloop_warm_query
 
             out_bf = run_backfillloop_warm_query(
@@ -105,12 +110,17 @@ def run_query(
                 out_report=out_report,
                 out_state_archive=out_state_archive,
                 out_fasta=out_fasta,
+                parent_bundle_sha256=input_sha,
             )
             if isinstance(out_bf, dict):
                 out_bf.setdefault("parent_bundle_sha256", input_sha)
                 out_bf.setdefault("lineage_note", LINEAGE_NOTE)
                 write_json(out_verdict, out_bf)
             return out_bf
+        if eff_mode_req == "backfill":
+            raise ValueError(
+                f"Mode 'backfill' is only valid for BackfillLoop state bundles, not {eng or 'blueprint'} states."
+            )
         if eng == "assemblyloop":
             from .assemblyloop.state_ops import run_assemblyloop_warm_query
 

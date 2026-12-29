@@ -9,10 +9,9 @@ import time
 import urllib.parse
 from typing import Any, Mapping, Sequence
 
-import requests
-
 from .. import __version__
-from ..logan import is_insdc_run, logan_contigs_url, probe_logan_runs
+from ..logan import _ipv4_session, is_insdc_run, logan_contigs_url, probe_logan_runs
+from ..runners_expression import _request_ssrf_safe
 
 ENA_SEARCH_URL = "https://www.ebi.ac.uk/ena/portal/api/search"
 ENA_FIELDS = (
@@ -23,27 +22,64 @@ ENA_FIELDS = (
 _TISSUE_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "gonad_reproductive",
-        re.compile(r"\b(testis|testes|testicular|ovary|ovaries|ovarian|sperm|gonad|epididym|prostate|uterus|uterine|endometr|mammary|milk)\b", re.I),
+        re.compile(
+            r"\b(?:testis\b|testes\b|testicular\b|ovary\b|ovaries\b|ovarian\b|"
+            r"sperm\w*|gonad\w*|epididym\w*|prostate\b|prostatic\b|"
+            r"uterus\b|uterine\b|endometr\w*|mammary\b|milk\b)",
+            re.I,
+        ),
     ),
     (
         "placenta_embryo",
-        re.compile(r"\b(placenta|trophoblast|embryo|embryonic|fetal|foetal|fetus|foetus|blastocyst|amni|chorion|umbilical|neonat)\b", re.I),
+        re.compile(
+            r"\b(?:placenta\w*|trophoblast\w*|embryo\w*|fetal\b|foetal\b|"
+            r"fetus\b|foetus\b|blastocyst\w*|amni(?:on|otic|o)\w*|"
+            r"chorion\w*|umbilical\b|neonat\w*)",
+            re.I,
+        ),
     ),
     (
         "neural_brain",
-        re.compile(r"\b(brain|cortex|cerebell|hippocamp|hypothalam|striat|amygdal|neuron|neural|pituitary|spinal|retina|eye|cochlea|olfact|glia|nerve)\b", re.I),
+        re.compile(
+            r"\b(?:brain\w*|cortex\b|cortical\b|cerebell\w*|cerebr\w*|"
+            r"hippocamp\w*|hypothalam\w*|striat\w*|amygdal\w*|neuron\w*|"
+            r"neural\b|pituitary\b|spinal\b|retina\w*|eye\b|eyes\b|"
+            r"cochlea\w*|olfact\w*|glia\w*|nerve\w*)",
+            re.I,
+        ),
     ),
     (
         "immune_blood",
-        re.compile(r"\b(blood|pbmc|wbc|leukocyt|lymphocyt|spleen|thymus|marrow|lymph|macrophag|monocyt|t.?cell|b.?cell|immune|plasma|serum)\b", re.I),
+        re.compile(
+            r"\b(?:blood\b|pbmc\w*|wbc\b|leukocyt\w*|lymphocyt\w*|"
+            r"spleen\b|splenic\b|splenocyt\w*|thymus\b|thymic\b|thymocyt\w*|"
+            r"marrow\b|lymph\b|lymphoid\b|lymphatic\b|macrophag\w*|monocyt\w*|"
+            r"t[-_ ]?cell\w*|b[-_ ]?cell\w*|immune\b|plasma\b|serum\b)",
+            re.I,
+        ),
     ),
     (
         "viscera_metabolic",
-        re.compile(r"\b(liver|hepat|kidney|renal|lung|pulmon|heart|cardiac|ventricl|atria|gut|colon|intestin|ileum|jejun|stomach|gastric|pancrea|adrenal|thyroid|adipose|fat|muscle|skeletal|bladder|gallbladder)\b", re.I),
+        re.compile(
+            r"\b(?:liver\b|hepat\w*|kidney\w*|renal\b|lung\w*|pulmon\w*|"
+            r"heart\b|cardiac\b|ventricl\w*|atria\b|atrial\b|atrium\b|"
+            r"gut\b|colon\b|colonic\b|intestin\w*|ileum\b|jejun\w*|duoden\w*|"
+            r"stomach\b|gastric\b|pancrea\w*|adrenal\b|thyroid\b|"
+            r"adipose\b|adipocyt\w*|fat\b|muscle\w*|skeletal\b|"
+            r"bladder\b|gallbladder\b)",
+            re.I,
+        ),
     ),
     (
         "structural_cell",
-        re.compile(r"\b(skin|dermis|epiderm|fibroblast|stem cell|msc|ipsc|cell line|cultured|chondrocyt|osteoblast|bone|cartilage|feather|hair|fin|wing|tail|ear|tongue|lip|salivary|oral|mucosa)\b", re.I),
+        re.compile(
+            r"\b(?:skin\b|dermis\b|dermal\b|epiderm\w*|fibroblast\w*|"
+            r"stem[- ]?cell\w*|msc\b|ipsc\w*|cell[- ]?line\w*|cultured\b|"
+            r"chondrocyt\w*|osteoblast\w*|bone\b|cartilage\b|feather\w*|"
+            r"hair\b|fin\b|wing\b|tail\b|ear\b|tongue\b|lip\b|"
+            r"salivary\b|oral\b|mucosa\w*)",
+            re.I,
+        ),
     ),
 )
 
@@ -69,9 +105,9 @@ def classify_sex(raw_sex: str = "", sample_title: str = "") -> str:
     if s in ("female", "f", "sow", "cow", "mare", "ewe", "doe"):
         return "female"
     t = str(sample_title or "")
-    if re.search(r"\b(testis|testes|testicular|prostate|epididym|sperm)\b", t, re.I):
+    if re.search(r"\b(?:testis\b|testes\b|testicular\b|prostate\b|prostatic\b|epididym\w*|sperm\w*)", t, re.I):
         return "male"
-    if re.search(r"\b(ovary|ovaries|ovarian|placenta|uterus|mammary|milk|female)\b", t, re.I):
+    if re.search(r"\b(?:ovary\b|ovaries\b|ovarian\b|uterus\b|uterine\b|endometr\w*|mammary\b|milk\b|female\b)", t, re.I):
         return "female"
     if re.search(r"\bmale\b", t, re.I):
         return "male"
@@ -83,7 +119,22 @@ def _parse_acc_num(acc: str) -> tuple[str, int]:
     return (m.group(1), int(m.group(2))) if m else ("", 0)
 
 
-def _fetch_ena_rows(query_expr: str, limit: int = 80, timeout: float = 15.0, retries: int = 2) -> list[dict[str, str]]:
+def _sanitize_ena_binomial(scientific_name: str) -> str:
+    """Strip quotes/control operators from `scientific_name` before ENA query interpolation."""
+    cleaned = re.sub(r'["\\\r\n\t;()]+', " ", str(scientific_name or "")).strip()
+    toks = [re.sub(r"[^A-Za-z0-9._-]", "", tok) for tok in cleaned.split()]
+    toks = [tok for tok in toks if tok]
+    if len(toks) < 2:
+        return ""
+    return f"{toks[0]} {toks[1]}"
+
+
+def _fetch_ena_rows(
+    query_expr: str,
+    limit: int = 80,
+    timeout: float = 15.0,
+    retries: int = 2,
+) -> list[dict[str, str]]:
     params = {
         "result": "read_run",
         "query": query_expr,
@@ -92,21 +143,45 @@ def _fetch_ena_rows(query_expr: str, limit: int = 80, timeout: float = 15.0, ret
         "format": "tsv",
     }
     url = f"{ENA_SEARCH_URL}?{urllib.parse.urlencode(params)}"
-    headers = {"User-Agent": f"focaloop-backfillloop/{__version__}"}
-    for attempt in range(max(1, retries)):
+    sess = _ipv4_session()
+    sess.headers["User-Agent"] = f"focaloop-backfillloop/{__version__}"
+    n_attempts = max(1, int(retries))
+    for attempt in range(n_attempts):
         try:
-            resp = requests.get(url, headers=headers, timeout=timeout)
-            if resp.status_code == 200 and resp.text.strip():
-                lines = resp.text.strip().splitlines()
-                if len(lines) >= 2:
-                    rdr = csv.DictReader(io.StringIO(resp.text), delimiter="\t")
-                    return [dict(r) for r in rdr if is_insdc_run(r.get("run_accession", ""))]
+            resp = _request_ssrf_safe(
+                sess,
+                "GET",
+                url,
+                disallow_loopback=False,
+                strict_allowlist=False,
+                timeout=timeout,
+            )
+            code = int(getattr(resp, "status_code", 0))
+            if code == 200:
+                body = (resp.text or "").strip()
+                if not body:
+                    return []
+                lines = body.splitlines()
+                if len(lines) < 2:
+                    return []
+                rdr = csv.DictReader(io.StringIO(resp.text), delimiter="\t")
+                return [dict(r) for r in rdr if is_insdc_run(r.get("run_accession", ""))]
+            if code in (400, 404):
                 return []
-            if resp.status_code in (400, 404):
-                return []
+            if (code == 429 or code >= 500) and attempt + 1 < n_attempts:
+                retry_hdr = str((getattr(resp, "headers", None) or {}).get("Retry-After") or "").strip()
+                try:
+                    wait_s = min(10.0, max(0.25, float(retry_hdr)))
+                except ValueError:
+                    wait_s = 0.5 * (2**attempt)
+                time.sleep(wait_s)
+                continue
+            return []
+        except ValueError:
+            raise
         except Exception:
-            if attempt + 1 < retries:
-                time.sleep(0.5 * (attempt + 1))
+            if attempt + 1 < n_attempts:
+                time.sleep(0.5 * (2**attempt))
     return []
 
 
@@ -143,14 +218,13 @@ def _select_diverse_pool(candidates: list[dict[str, Any]], max_candidates: int) 
         if item.get("sex") == "male":
             has_male = True
 
-    # Always keep every seed run (preserves v2 coverage verbatim)
-    for item in candidates:
-        if item.get("is_seed"):
-            _add(item)
+    # Always keep every seed run (sorted deterministically by acc)
+    for item in sorted((c for c in candidates if c.get("is_seed")), key=lambda c: str(c["acc"])):
+        _add(item)
 
     remaining = [c for c in candidates if c["acc"] not in chosen_accs]
     while len(chosen) < max_candidates and remaining:
-        def _score(it: dict[str, Any]) -> tuple[float, int, float]:
+        def _rank_key(it: dict[str, Any]) -> tuple[float, int, float, str]:
             sc = 0.0
             st = it.get("study_accession", "")
             tb = it.get("tissue_bucket", "unspecified")
@@ -172,9 +246,9 @@ def _select_diverse_pool(candidates: list[dict[str, Any]], max_candidates: int) 
             )
             if min_gap >= 5000:
                 sc += 1.0
-            return (sc, tier, -abs(mb - 55.0))
+            return (-sc, -tier, abs(mb - 55.0), str(it["acc"]))
 
-        best = max(remaining, key=_score)
+        best = min(remaining, key=_rank_key)
         _add(best)
         remaining.remove(best)
     return chosen
@@ -195,11 +269,14 @@ def discover_species_logan_pool(
     by_acc: dict[str, dict[str, Any]] = {}
     for sr in seed_runs:
         acc = str(sr.get("acc") or sr.get("run_accession") or "").strip().upper()
-        if not is_insdc_run(acc):
+        local_p = str(sr.get("local_path") or "").strip()
+        if not is_insdc_run(acc) and not local_p:
             continue
-        by_acc[acc] = {
+        if not acc:
+            continue
+        entry: dict[str, Any] = {
             "acc": acc,
-            "logan_url": str(sr.get("logan_url") or logan_contigs_url(acc)),
+            "logan_url": str(sr.get("logan_url") or (logan_contigs_url(acc) if is_insdc_run(acc) else "")),
             "logan_bytes": int(sr.get("logan_bytes") or 0),
             "study_accession": str(sr.get("study_accession") or ""),
             "sample_accession": str(sr.get("sample_accession") or ""),
@@ -212,12 +289,14 @@ def discover_species_logan_pool(
             "is_seed": True,
             "metadata_source": str(sr.get("metadata_source") or "seed_manifest"),
         }
+        if local_p:
+            entry["local_path"] = local_p
+        by_acc[acc] = entry
 
     ena_rows: list[dict[str, str]] = []
     if enable_ena:
-        toks = str(scientific_name or "").strip().split()
-        if len(toks) >= 2:
-            binom = f"{toks[0]} {toks[1]}"
+        binom = _sanitize_ena_binomial(scientific_name)
+        if binom:
             ena_rows = _fetch_ena_rows(
                 f'scientific_name="{binom}*" AND library_strategy="RNA-Seq"',
                 limit=80,
@@ -275,15 +354,15 @@ def discover_species_logan_pool(
                     "metadata_source": "ena",
                 }
 
-    # Probe Logan S3 HEAD only for entries lacking known byte size (capped to keep runtime polite)
-    need_probe = [a for a, it in by_acc.items() if it["logan_bytes"] <= 0]
+    # Probe Logan S3 HEAD only for remote entries lacking known byte size (capped to keep runtime polite)
+    need_probe = [a for a, it in by_acc.items() if it["logan_bytes"] <= 0 and not it.get("local_path")]
     if len(need_probe) > 48:
         # Spread across distinct studies/tissues before probing S3
         seen_s: set[str] = set()
         seen_t: set[str] = set()
         prio: list[str] = []
         rest: list[str] = []
-        for a in need_probe:
+        for a in sorted(need_probe):
             it = by_acc[a]
             if (it["study_accession"] and it["study_accession"] not in seen_s) or (
                 it["tissue_bucket"] != "unspecified" and it["tissue_bucket"] not in seen_t
@@ -312,7 +391,7 @@ def discover_species_logan_pool(
                 by_acc[acc]["logan_bytes"] = int(pr.get("content_length", 0))
                 by_acc[acc]["logan_url"] = str(pr.get("url") or logan_contigs_url(acc))
 
-    avail = [it for it in by_acc.values() if it["logan_bytes"] > 100]
+    avail = [it for it in by_acc.values() if it["logan_bytes"] > 100 or bool(it.get("local_path"))]
     in_window = [it for it in avail if it["is_seed"] or (min_bytes <= it["logan_bytes"] <= max_bytes)]
     pool = in_window if in_window else avail
     return _select_diverse_pool(pool, max_candidates=max_candidates)
@@ -337,7 +416,7 @@ class TissueBioProjectBandit:
         if not unprobed:
             return None
 
-        def _score(r: Mapping[str, Any]) -> tuple[float, int, float]:
+        def _rank_key(r: Mapping[str, Any]) -> tuple[float, int, float, str]:
             sc = 0.0
             st = str(r.get("study_accession") or "")
             tb = str(r.get("tissue_bucket") or "unspecified")
@@ -359,9 +438,9 @@ class TissueBioProjectBandit:
                 sc += 0.5
             if r.get("is_seed"):
                 sc += 0.5
-            return (sc, 1 if r.get("is_seed") else 0, -abs(mb - 55.0))
+            return (-sc, 0 if r.get("is_seed") else 1, abs(mb - 55.0), str(r.get("acc") or "").upper())
 
-        return max(unprobed, key=_score)
+        return min(unprobed, key=_rank_key)
 
     def record_outcome(self, run: Mapping[str, Any], gate1_verdict: str, cryptic_bleed: bool = False) -> None:
         acc = str(run.get("acc") or "").upper()
@@ -369,7 +448,7 @@ class TissueBioProjectBandit:
         st = str(run.get("study_accession") or "")
         tb = str(run.get("tissue_bucket") or "unspecified")
         sx = str(run.get("sex") or "unknown")
-        if gate1_verdict in ("QUARANTINE_CONTAMINATED", "QUARANTINE_MISLABELED") or cryptic_bleed:
+        if gate1_verdict in ("QUARANTINE_CONTAMINATED", "QUARANTINE_MISLABELED", "SEARCH_ERROR") or cryptic_bleed:
             if st:
                 self.quarantined_studies.add(st)
         elif gate1_verdict == "PASS":
