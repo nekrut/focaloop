@@ -587,11 +587,14 @@ def test_g2_g9_ci_container_bioconda_and_data_licenses() -> None:
         else:
             assert dep_map.get(rpkg) == rver, f"macros.xml {rpkg}={rver} != environment.yml {dep_map.get(rpkg)}"
 
-    # C. Dockerfile & Apptainer.def: kraken2 + FastGA smoke tests, pinned 40-char hifiasm commit SHA, stamp_prebuilt_directory, LicenseRef-Mixed-MIT-GPL-CCBY-NC
+    # C. Dockerfile & Apptainer.def: kraken2 + FastGA + SQUINT smoke tests, pinned 40-char commit SHAs, stamp_prebuilt_directory, LicenseRef-Mixed-MIT-GPL-CCBY-NC
     for cfile in (REPO_ROOT / "container" / "Dockerfile", REPO_ROOT / "container" / "Apptainer.def"):
         ctxt = cfile.read_text(encoding="utf-8")
         assert "kraken2 --version" in ctxt
         assert "FastGA" in ctxt
+        assert "8b79304b0b881c364ab3d8388a1a8701aed39289" in ctxt
+        assert "squint -V" in ctxt
+        assert "focaloop backfillloop --help" in ctxt
         assert "LicenseRef-Mixed-MIT-GPL-CCBY-NC" in ctxt
         assert "DATA_LICENSES.md" in ctxt
         assert "stamp_prebuilt_directory" in ctxt
@@ -620,7 +623,7 @@ def test_g2_g9_ci_container_bioconda_and_data_licenses() -> None:
     for spec in DATA_ASSETS.values():
         assert spec.key in dl_txt, f"External data asset {spec.key} undocumented in DATA_LICENSES.md"
         assert spec.sha256 in dl_txt, f"External data asset SHA-256 missing for {spec.key} in DATA_LICENSES.md"
-    for ext_asset in ("Tiberius", "hifiasm", "xsra", "Themisto", "MetaPhlAn 4", "ChocoPhlAn", "BUSCO", "OrthoDB"):
+    for ext_asset in ("Tiberius", "hifiasm", "xsra", "SQUINT", "8b79304b0b881c364ab3d8388a1a8701aed39289", "Themisto", "MetaPhlAn 4", "ChocoPhlAn", "BUSCO", "OrthoDB"):
         assert ext_asset in dl_txt
 
     # E. packaging/bioconda/meta.yaml + build.sh multi-output split validity, MIT license, stdlib('c'), headerpad, no xsra

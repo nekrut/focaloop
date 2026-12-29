@@ -10,6 +10,7 @@ Stage: xsra_builder
 %post
     set -eux
     export DEBIAN_FRONTEND=noninteractive
+    SQUINT_COMMIT="8b79304b0b881c364ab3d8388a1a8701aed39289"
     HIFIASM_COMMIT="a8b131bd6e950db384658ea09076d31291b821dc"
     apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl git build-essential cmake pkg-config \
@@ -19,6 +20,13 @@ Stage: xsra_builder
     export PATH="/root/.cargo/bin:$PATH"
     cargo install --locked xsra --version 0.2.29 --root /usr/local
     /usr/local/bin/xsra --version
+    git clone https://github.com/veg/squint.git /tmp/squint
+    git -C /tmp/squint checkout "${SQUINT_COMMIT}"
+    test "$(git -C /tmp/squint rev-parse HEAD)" = "${SQUINT_COMMIT}"
+    (cd /tmp/squint && cargo build --release --bin squint)
+    install -m 0755 /tmp/squint/target/release/squint /usr/local/bin/squint
+    rm -rf /tmp/squint
+    /usr/local/bin/squint -V
     git clone --branch feat/single-pass-stream https://github.com/nekrut/hifiasm.git /tmp/hifiasm
     git -C /tmp/hifiasm checkout "${HIFIASM_COMMIT}"
     test "$(git -C /tmp/hifiasm rev-parse HEAD)" = "${HIFIASM_COMMIT}"
@@ -36,12 +44,13 @@ Stage: runtime
 %labels
     Title focaloop
     Version 0.5.6
-    Description Stateful streaming genomics tools for ExpressionLoop, VariationLoop, GeneLoop, AssemblyLoop, ChromatinLoop, MetaLoop, and Focaloop Query (see DATA_LICENSES.md)
+    Description Stateful streaming genomics tools for ExpressionLoop, VariationLoop, GeneLoop, AssemblyLoop, ChromatinLoop, MetaLoop, BackfillLoop, and Focaloop Query (see DATA_LICENSES.md)
     Source https://github.com/nekrut/focaloop
     License LicenseRef-Mixed-MIT-GPL-CCBY-NC
 
 %files from xsra_builder
     /usr/local/bin/xsra /usr/local/bin/xsra
+    /usr/local/bin/squint /usr/local/bin/squint
     /usr/local/bin/hifiasm /usr/local/bin/hifiasm
 
 %files
@@ -82,7 +91,7 @@ Stage: runtime
         iproute2 ca-certificates curl git gcc make libc6-dev libgomp1 libstdc++6 zlib1g
     rm -rf /var/lib/apt/lists/*
 
-    chmod 0755 /usr/local/bin/xsra /usr/local/bin/hifiasm
+    chmod 0755 /usr/local/bin/xsra /usr/local/bin/squint /usr/local/bin/hifiasm
     export MAMBA_ROOT_PREFIX=/opt/conda
     micromamba install -y -n base -f /opt/focaloop/environment.yml
     micromamba clean --all --yes
@@ -174,10 +183,11 @@ print('Native libs count:', len(libs), sorted(libs))
     install -m 0755 /tmp/kallisto/kallisto /opt/conda/bin/kallisto
     rm -rf /tmp/kallisto.tar.gz /tmp/kallisto
 
-    # Build-time smoke verification across all 6 Focaloop engines, Tiberius + 8 weights, streaming hifiasm, Kraken2, FastGA, and CLI tools
+    # Build-time smoke verification across all 7 Focaloop engines, SQUINT, Tiberius + 8 weights, streaming hifiasm, Kraken2, FastGA, and CLI tools
     focaloop --version
     focaloop validate panexpr malariavar geneloop focaloop_query focaloop_bait
     xsra --version
+    squint -V
     tiberius.py --help >/dev/null
     python -c "
 import subprocess
@@ -224,9 +234,15 @@ print('FOCALOOP_051_SIF_VERIFIED_OK', len(found), prep, len(tiles))
     focaloop chrom-align --help >/dev/null
     focaloop chromatinloop --help >/dev/null
     focaloop metaloop --help >/dev/null
+    focaloop backfillloop --help >/dev/null
     test -f /opt/focaloop/DATA_LICENSES.md
     test -x /opt/themisto/themisto
     test -x /opt/conda/bin/themisto
+
+%test
+    focaloop --version
+    squint -V
+    focaloop backfillloop --help >/dev/null
 
 %runscript
     exec focaloop "$@"

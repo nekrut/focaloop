@@ -13,4 +13,5 @@ uv.lock
 benchmarks/figures/fig*.pdf
 benchmarks/figures/fig*.png
 benchmarks/figures/fig*.svg
+.DS_Store
 

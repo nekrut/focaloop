@@ -135,6 +135,10 @@ def _verify_required_engine_members(dest: Path, extracted: dict[str, tuple[int, 
         for req in ("cohort/warm/samples.parquet", "cohort/warm/wsaf_u8.npy"):
             if req not in rel_set:
                 raise ValueError(f"{label}: incomplete malariavar state archive (missing {req})")
+    elif eng == "backfillloop":
+        for req in ("provenance.parquet", "sra_runs.parquet", "wave_telemetry.parquet"):
+            if req not in rel_set:
+                raise ValueError(f"{label}: incomplete backfillloop state archive (missing {req})")
     elif eng is None:
         # Legacy blueprint state archive
         tf_name = meta.get("targets_file")

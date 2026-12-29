@@ -27,6 +27,7 @@ CANONICAL_ENGINES = {
     "assemblyloop",
     "chromatinloop",
     "metaloop",
+    "backfillloop",
 }
 EXPECTED_ALIASES = {"panexpr": "expressionloop", "malariavar": "variationloop"}
 
@@ -134,6 +135,13 @@ def test_manifest_state_requirements_match_archive_checks() -> None:
         "cohort/warm/wsaf_u8.npy",
     }
 
+    bf = reg.resolve_engine("backfillloop").manifest
+    assert {r.member for r in bf.state_requirements_for("backfillloop")} == {
+        "provenance.parquet",
+        "sra_runs.parquet",
+        "wave_telemetry.parquet",
+    }
+
 
 def test_manifest_query_modes_match_dispatch() -> None:
     """Declarations must mirror ops.py's per-engine query routing."""
@@ -146,6 +154,7 @@ def test_manifest_query_modes_match_dispatch() -> None:
     # Engines that reject one mode family on the warm path declare only the other.
     assert set(modes["expressionloop"]["expressionloop"]) == {"auto", "contrast"}
     assert set(modes["variationloop"]["variationloop"]) == {"auto", "fst"}
+    assert set(modes["backfillloop"]["backfillloop"]) == {"auto", "backfill"}
 
 
 def test_unmigrated_engine_stubs_raise() -> None:

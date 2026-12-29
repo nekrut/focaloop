@@ -13,6 +13,8 @@ FROM ubuntu:24.04 AS xsra_builder
 
 ARG RUST_TOOLCHAIN=1.88.0
 ARG XSRA_VERSION=0.2.29
+ARG SQUINT_REPO=https://github.com/veg/squint.git
+ARG SQUINT_COMMIT=8b79304b0b881c364ab3d8388a1a8701aed39289
 ARG HIFIASM_REPO=https://github.com/nekrut/hifiasm.git
 ARG HIFIASM_BRANCH=feat/single-pass-stream
 ARG HIFIASM_COMMIT=a8b131bd6e950db384658ea09076d31291b821dc
@@ -25,6 +27,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && . "$HOME/.cargo/env" \
     && cargo install --locked xsra --version "${XSRA_VERSION}" --root /usr/local \
     && /usr/local/bin/xsra --version \
+    && git clone "${SQUINT_REPO}" /tmp/squint \
+    && git -C /tmp/squint checkout "${SQUINT_COMMIT}" \
+    && test "$(git -C /tmp/squint rev-parse HEAD)" = "${SQUINT_COMMIT}" \
+    && (cd /tmp/squint && cargo build --release --bin squint) \
+    && install -m 0755 /tmp/squint/target/release/squint /usr/local/bin/squint \
+    && rm -rf /tmp/squint \
+    && /usr/local/bin/squint -V \
     && git clone --branch "${HIFIASM_BRANCH}" "${HIFIASM_REPO}" /tmp/hifiasm \
     && git -C /tmp/hifiasm checkout "${HIFIASM_COMMIT}" \
     && test "$(git -C /tmp/hifiasm rev-parse HEAD)" = "${HIFIASM_COMMIT}" \
@@ -39,7 +48,7 @@ FROM mambaorg/micromamba:2.0.5-ubuntu24.04
 
 LABEL org.opencontainers.image.title="focaloop" \
       org.opencontainers.image.version="0.5.6" \
-      org.opencontainers.image.description="Stateful streaming genomics tools for ExpressionLoop, VariationLoop, GeneLoop, AssemblyLoop, ChromatinLoop, MetaLoop, and Focaloop Query (see DATA_LICENSES.md)" \
+      org.opencontainers.image.description="Stateful streaming genomics tools for ExpressionLoop, VariationLoop, GeneLoop, AssemblyLoop, ChromatinLoop, MetaLoop, BackfillLoop, and Focaloop Query (see DATA_LICENSES.md)" \
       org.opencontainers.image.source="https://github.com/nekrut/focaloop" \
       org.opencontainers.image.licenses="LicenseRef-Mixed-MIT-GPL-CCBY-NC"
 
@@ -54,8 +63,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chown -R $MAMBA_USER:$MAMBA_USER /opt/Tiberius /opt/themisto /opt/focaloop /data
 
 COPY --from=xsra_builder /usr/local/bin/xsra /usr/local/bin/xsra
+COPY --from=xsra_builder /usr/local/bin/squint /usr/local/bin/squint
 COPY --from=xsra_builder /usr/local/bin/hifiasm /usr/local/bin/hifiasm
-RUN chmod 0755 /usr/local/bin/xsra /usr/local/bin/hifiasm
+RUN chmod 0755 /usr/local/bin/xsra /usr/local/bin/squint /usr/local/bin/hifiasm
 
 USER $MAMBA_USER
 
@@ -152,10 +162,11 @@ RUN curl -sSL --fail --retry 5 \
     && install -m 0755 /tmp/kallisto/kallisto /opt/conda/bin/kallisto \
     && rm -rf /tmp/kallisto.tar.gz /tmp/kallisto
 
-# Build-time smoke verification across all 6 Focaloop engines, Tiberius + 8 weights, streaming hifiasm, Kraken2, FastGA, and CLI tools
+# Build-time smoke verification across all 7 Focaloop engines, SQUINT, Tiberius + 8 weights, streaming hifiasm, Kraken2, FastGA, and CLI tools
 RUN focaloop --version \
     && focaloop validate panexpr malariavar geneloop focaloop_query focaloop_bait \
     && xsra --version \
+    && squint -V \
     && tiberius.py --help >/dev/null \
     && python -c "import subprocess; \
 from focaloop.geneloop.seed import detect_tiberius_runtime, discover_tiberius_weights; \
@@ -184,6 +195,7 @@ print('FOCALOOP_051_DOCKER_VERIFIED_OK', len(found), prep, len(tiles))" \
     && focaloop chrom-align --help >/dev/null \
     && focaloop chromatinloop --help >/dev/null \
     && focaloop metaloop --help >/dev/null \
+    && focaloop backfillloop --help >/dev/null \
     && test -f /opt/focaloop/DATA_LICENSES.md \
     && test -x /opt/themisto/themisto && test -x /opt/conda/bin/themisto
 
