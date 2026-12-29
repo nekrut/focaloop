@@ -30,7 +30,7 @@ class MetaLoopEngine(UnmigratedEngine):
         query_modes={
             "metaloop": ("auto", "contrast", "meta_assoc", "diversity", "strain_sharing"),
         },
-        native_deps=("libmeta_core", "meta_depth_stream"),
+        native_deps=("metaloop_libmeta_core", "metaloop_meta_depth_stream"),
         backends=(
             BackendBinding(category="association", param="association-backend", default="maaslin3"),
         ),

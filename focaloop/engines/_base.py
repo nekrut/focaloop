@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Any, ClassVar
 
 from ..core.engine import EngineConfig, QueryResult, RunContext, RunResult
 from ..core.manifest import EngineManifest, ResourceRequirement
-from ..data_assets import DATA_ASSETS, DATA_BUNDLE_VERSION
+from ..data_assets import DATA_ASSETS, DATA_BUNDLE_VERSION, asset_resource_param
+
+_NC_LICENSE_RE = re.compile(
+    r"(?:non[- ]?commercial|academic|cc-by-nc|by-nc|(?<![a-z0-9])nc(?![a-z0-9]))",
+    re.IGNORECASE,
+)
+
+
+def _is_redistribution_restricted(license_text: str) -> bool:
+    """Return True if a license string denotes NC or academic-only restrictions."""
+    return bool(_NC_LICENSE_RE.search(license_text or ""))
 
 
 class UnmigratedEngine:
@@ -52,17 +63,14 @@ def resources_for_group(group: str, *, kind: str) -> tuple[ResourceRequirement, 
         spec = DATA_ASSETS[key]
         if spec.group != group:
             continue
-        stem = spec.filename.split(".", 1)[0].replace("_", "-")
         reqs.append(
             ResourceRequirement(
                 key=spec.key,
                 kind=kind,
-                param=f"resource-{stem}",
+                param=asset_resource_param(spec),
                 default_release=DATA_BUNDLE_VERSION,
                 license=spec.license,
-                redistribution_restricted=(
-                    "Non-Commercial" in spec.license or "Academic" in spec.license
-                ),
+                redistribution_restricted=_is_redistribution_restricted(spec.license),
             )
         )
     return tuple(reqs)

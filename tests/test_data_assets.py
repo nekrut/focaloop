@@ -200,18 +200,21 @@ def test_on_demand_http_download_and_cli_fetch_data(tmp_path: Path, monkeypatch:
 
 
 def _isolate_resolver_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Confine the resolver's tier walk to labeled test roots, fully offline.
+    """Confine the resolver's tier walk and cache targets to labeled test roots, fully offline.
 
-    Patches BOTH seams the resolver path touches: ``candidate_data_dirs``
-    (searched by ``find_local_data_asset``) and ``_iter_candidate_roots``
-    (used to label provenance). Yields the same five tiers the production
-    chain walks: env-dir -> cache -> prefix/cvmfs -> legacy-package.
+    Isolates HOME/XDG dirs alongside patching ``_iter_candidate_roots`` and
+    ``candidate_data_dirs`` so no test can touch real user directories.
+    Yields the same tiers the production chain walks:
+    env-dir -> cache -> prefix/cvmfs -> legacy-package.
     """
     monkeypatch.delenv("FOCALOOP_DATA_DIR", raising=False)
     monkeypatch.delenv("FOCALOOP_DATA_URL", raising=False)
     monkeypatch.delenv("FOCALOOP_DATA_BASE_URL", raising=False)
     monkeypatch.delenv("FOCALOOP_DATA_VERIFY", raising=False)
     monkeypatch.delenv("FOCALOOP_DATA_AUTO_DOWNLOAD", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg_cache"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("FOCALOOP_OFFLINE", "1")
 
     def _roots(version=None):
@@ -226,11 +229,6 @@ def _isolate_resolver_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
         yield "legacy-package", tmp_path / "legacy"
 
     monkeypatch.setattr(da, "_iter_candidate_roots", _roots)
-    monkeypatch.setattr(
-        da,
-        "candidate_data_dirs",
-        lambda version=None: [p for _lbl, p in _roots(version=version)],
-    )
 
 
 def _register_fake_asset(
@@ -245,6 +243,7 @@ def _register_fake_asset(
         license="CC-BY-4.0 (synthetic)",
     )
     monkeypatch.setitem(da.DATA_ASSETS, key, spec)
+    monkeypatch.setitem(da._FILENAME_TO_KEY, spec.filename, key)
     return spec
 
 
@@ -256,7 +255,10 @@ def test_resolver_anonymous_override_refused(tmp_path: Path, monkeypatch: pytest
     resolver = da.DataAssetResolver(
         overrides={spec.key: da.AssetOverride(path=sub, release="")}
     )
-    with pytest.raises(da.DataAssetOverrideError, match="release identity"):
+    with pytest.raises(
+        da.DataAssetOverrideError,
+        match=r"release identity.*--resource-synthetic-panel-release",
+    ):
         resolver.resolve(spec.key)
 
 
@@ -360,11 +362,21 @@ def test_resolver_prefix_legacy_and_download_tiers(tmp_path: Path, monkeypatch: 
     got = da.DataAssetResolver().resolve(spec.key)
     assert got.provenance == "legacy-package"
 
-    # nothing local -> download tier when not offline; failure propagates as-is
+    # nothing local -> download tier when not offline; mock requests.get so NO live HTTPS call occurs
     (legacy_root / spec.key).unlink()
     monkeypatch.delenv("FOCALOOP_OFFLINE", raising=False)
-    with pytest.raises(da.DataAssetError):
+    import requests
+
+    attempted_urls: list[str] = []
+
+    def _fail_get(url: str, *args: Any, **kwargs: Any) -> Any:
+        attempted_urls.append(url)
+        raise requests.ConnectionError("mocked offline transport")
+
+    monkeypatch.setattr(requests, "get", _fail_get)
+    with pytest.raises(da.DataAssetError, match="mocked offline transport"):
         da.DataAssetResolver().resolve(spec.key)
+    assert len(attempted_urls) == 1
 
     # mocked fetch proves resolver consults the download tier last
     fetched_dir = tmp_path / "fetched"
@@ -378,6 +390,113 @@ def test_resolver_prefix_legacy_and_download_tiers(tmp_path: Path, monkeypatch: 
     assert got.provenance == "download"
     assert got.path == fetched_path
     assert got.sha256 == spec.sha256
+
+
+def test_resolver_override_validation_normalization_and_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M2 + M5: fail-fast unknown/duplicate override keys, filename normalization, note propagation."""
+    _isolate_resolver_roots(monkeypatch, tmp_path)
+    spec = _register_fake_asset(monkeypatch, b"registry-bytes\n")
+    sub = tmp_path / "custom.tsv.gz"
+    sub.write_bytes(b"override-bytes\n")
+
+    # Unknown asset key fails fast at __init__
+    with pytest.raises(KeyError, match="Unknown Focaloop reference data asset"):
+        da.DataAssetResolver(
+            overrides={"metaloop/does_not_exist.tsv.gz": da.AssetOverride(path=sub, release="r1")}
+        )
+
+    # Duplicate keys normalizing to the same canonical asset key are rejected
+    with pytest.raises(da.DataAssetOverrideError, match="Duplicate override"):
+        da.DataAssetResolver(
+            overrides={
+                spec.key: da.AssetOverride(path=sub, release="r1"),
+                spec.filename: da.AssetOverride(path=sub, release="r2"),
+            }
+        )
+
+    # Filename shorthand normalizes cleanly to canonical key and preserves note
+    resolver = da.DataAssetResolver(
+        overrides={spec.filename: da.AssetOverride(path=sub, release="r9", note="IRB-2026-42")}
+    )
+    got = resolver.resolve(spec.key)
+    assert got.key == spec.key
+    assert got.provenance == "user-override"
+    assert got.release == "r9"
+    assert got.note == "IRB-2026-42"
+    rec = resolver.identity_record()[spec.key]
+    assert rec["note"] == "IRB-2026-42"
+
+
+def test_resolver_version_provenance_symlink_ancestor_and_single_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M3 + M4: custom version release, symlink/ancestor provenance accuracy, single SHA-256 pass."""
+    _isolate_resolver_roots(monkeypatch, tmp_path)
+    payload = b"panel-for-m3-m4\n"
+    spec = _register_fake_asset(monkeypatch, payload)
+
+    # 1. Symlink inside env-dir pointing outside all declared roots keeps provenance "env-dir"
+    external_dir = tmp_path / "external_store"
+    external_dir.mkdir()
+    real_file = external_dir / "real_panel.tsv.gz"
+    real_file.write_bytes(payload)
+    env_dir = tmp_path / "env_symlink"
+    (env_dir / spec.group).mkdir(parents=True)
+    link_path = env_dir / spec.key
+    link_path.symlink_to(real_file)
+    monkeypatch.setenv("FOCALOOP_DATA_DIR", str(env_dir))
+
+    hash_calls: list[Path] = []
+    real_sha256 = da.sha256_file
+
+    def _counting_sha256(path: Path) -> str:
+        hash_calls.append(path)
+        return real_sha256(path)
+
+    monkeypatch.setattr(da, "sha256_file", _counting_sha256)
+    got = da.DataAssetResolver(version="0.5.9").resolve(spec.key)
+    assert got.provenance == "env-dir"
+    assert got.release == "0.5.9"
+    assert got.sha256 == spec.sha256
+    assert len(hash_calls) == 1, f"expected single SHA-256 hash pass, got {len(hash_calls)}"
+
+    # 2. Ancestor FOCALOOP_DATA_DIR containing cache dir does NOT mislabel a cache hit as env-dir
+    monkeypatch.setenv("FOCALOOP_DATA_DIR", str(tmp_path))
+    cache_root = tmp_path / "xdg" / "focaloop" / "data" / "v0.5.9"
+    (cache_root / spec.group).mkdir(parents=True)
+    (cache_root / spec.key).write_bytes(payload)
+    got_cache = da.DataAssetResolver(version="0.5.9").resolve(spec.key)
+    assert got_cache.provenance == "cache"
+    assert got_cache.release == "0.5.9"
+    assert got_cache.path == cache_root / spec.key
+
+
+def test_resolver_required_false_optional_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """DataAssetResolver.resolve(..., required=False) returns None when missing offline or download fails."""
+    _isolate_resolver_roots(monkeypatch, tmp_path)
+    spec = _register_fake_asset(monkeypatch, b"optional-panel\n")
+    resolver = da.DataAssetResolver()
+    assert resolver.resolve(spec.key, required=False) is None
+    assert resolver.identity_record() == {}
+
+    # Download failure also returns None when required=False
+    monkeypatch.delenv("FOCALOOP_OFFLINE", raising=False)
+    import requests
+
+    monkeypatch.setattr(
+        requests,
+        "get",
+        lambda *a, **kw: (_ for _ in ()).throw(requests.ConnectionError("mocked fail")),
+    )
+    assert resolver.resolve(spec.key, required=False) is None
+    assert resolver.identity_record() == {}
+
+    # Corrupted local registry file still fails hard even when required=False
+    cache_root = tmp_path / "xdg" / "focaloop" / "data" / f"v{da.DATA_BUNDLE_VERSION}"
+    (cache_root / spec.group).mkdir(parents=True)
+    (cache_root / spec.key).write_bytes(b"tampered\n")
+    with pytest.raises(da.DataAssetChecksumError):
+        resolver.resolve(spec.key, required=False)
 
 
 def test_auto_download_allowed_precedence(monkeypatch: pytest.MonkeyPatch) -> None:

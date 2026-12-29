@@ -54,7 +54,9 @@ class RunResult:
     outputs: dict[str, Path] = field(default_factory=dict)  # role -> path
     state_dir: Path | None = None
     telemetry: dict[str, Any] = field(default_factory=dict)
-    backend_identities: dict[str, str] = field(default_factory=dict)   # category -> "name@version"
+    # category -> structured identity dict {name, version, metadata_hash, ...}
+    # (or legacy "name@version" string) per RFC §4.5.5
+    backend_identities: dict[str, dict[str, Any] | str] = field(default_factory=dict)
     resource_identities: dict[str, dict[str, Any]] = field(default_factory=dict)  # key -> identity
 
 
@@ -65,6 +67,8 @@ class QueryResult:
     table: Path | None = None
     verdict: dict[str, Any] = field(default_factory=dict)
     out_state_archive: Path | None = None
+    backend_identities: dict[str, dict[str, Any]] = field(default_factory=dict)
+    resource_identities: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 class Engine(Protocol):

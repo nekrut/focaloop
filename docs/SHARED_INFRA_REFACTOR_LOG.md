@@ -62,8 +62,8 @@ scipy + pip `statsmodels`, `mappy`, `pysam`, `pybigwig`, `pyrodigal`, `pyhmmer`,
 `edam-ontology`); `~/miniconda3/envs/hpi/bin` prepended to `PATH` for
 `minimap2`/`seqkit`.
 
-- **New tests: 19/19 pass** (`test_core_registry.py` 15 + `test_data_assets.py`
-  resolver tests 4): built-in registration + aliases, backend lookup, injected
+- **Focused: 19/19 pass** (`test_core_registry.py` 11 + `test_data_assets.py`
+  8, incl. 4 new resolver tests): built-in registration + aliases, backend lookup, injected
   entry points, manifest-vs-`archive.py`/`ops.py` contract checks,
   unmigrated-stub + `EngineConfig` checks; resolver override precedence,
   anonymous-override refusal, tier provenance, checksum failure, offline-miss.
@@ -121,8 +121,8 @@ Focused tests: 21/21 pass. Full-suite re-verification in progress.
 
 Self-review verification (same env as Phase-0 baseline, `hpi/bin` on PATH):
 
-- **Focused: 21/21 pass** — `test_core_registry.py` (16) + resolver tests in
-  `test_data_assets.py` (5).
+- **Focused: 21/21 pass** — `test_core_registry.py` (12) +
+  `test_data_assets.py` (9, incl. 5 resolver tests).
 - **Full suite: 406 passed, 6 failed, 6 skipped.** All 6 failures are subsets
   of the same baseline env-failure list recorded above (missing
   `strobealign`/`bwa-mem2`/etc.): `test_review_041_integration` (1),
@@ -175,8 +175,8 @@ code comment).
 
 Verification:
 
-- **Focused: 21/21 pass** — `test_core_registry.py` (16) + resolver tests
-  in `test_data_assets.py` (5).
+- **Focused: 21/21 pass** — `test_core_registry.py` (12) +
+  `test_data_assets.py` (9, incl. 5 resolver tests).
 - **Full suite: 406 passed, 6 failed, 6 skipped** (`hpi/bin` on PATH,
   741 s). All 6 failures are the identical baseline env/toolchain set
   recorded above — `test_review_041_integration` (1),
@@ -229,11 +229,69 @@ by package import).
 
 Verification:
 
-- **Focused: 22/22 pass** — `test_core_registry.py` (16, incl. extended
+- **Focused: 22/22 pass** — `test_core_registry.py` (12, incl. extended
   `test_engineconfig_namespace` covering `in`/`del`/`KeyError` and the
-  dict-method-collision regression) + `test_data_assets.py` (6, incl. new
-  `test_auto_download_allowed_precedence` pinning OFFLINE > flag > env > on).
-- **`python -m compileall` clean**; import smoke covers `core.engine`,
+  dict-method-collision regression) + `test_data_assets.py` (10, incl. 4
+  pre-existing + 6 new resolver tests with `test_auto_download_allowed_precedence`
+  pinning OFFLINE > flag > env > on).
+- **`python -m compileall` clean**, and import smoke covers `core.engine`,
   `core.registry`, `engines`, `backends`, `backends.de.contract`,
   `core.warmquery`, `data_assets`, plus an end-to-end `EngineConfig` and
   EP-normalization exercise.
+
+## Phase 0 — Review pass 4 (PR #2 review fixes)
+
+Addressed all blocker, major, and minor review items on `pr2/phase-0-fixes`:
+
+- **B1 (offline test isolation):** `_isolate_resolver_roots` now isolates
+  `HOME`, `XDG_DATA_HOME`, and `XDG_CACHE_HOME`, and
+  `test_resolver_prefix_legacy_and_download_tiers` mocks `requests.get` before
+  exercising the download tier so zero live HTTPS traffic is ever attempted.
+- **M1 (`DEBackend` contract parity):** updated `focaloop/backends/de/contract.py`
+  and `focaloop/backends/de/__init__.py` to match `panexpr/solver.py` and
+  `chromatinloop/diff_peaks.py` (`samples x genes` orientation, `meta` +
+  `custom_sf` + `refit_cooks` + `cooks_filter` on `fit()`, `base_mean` in
+  `DERESULT_REQUIRED_COLUMNS`, stateless `size_factors` / `dispersions` /
+  `replaced_counts` on `DEResult`, stateless `dispersions()` and
+  `refit_with_depth_offsets()` with explicit inputs, typed `DECapabilities`
+  dataclass + capability key constants, and `DERESULT_REQUIRED_COLUMNS`
+  re-exported in `__all__`).
+- **M2-M5 + optional `required` (`DataAssetResolver`):** validated and
+  normalized override keys at `__init__` (rejecting unknown and duplicate
+  canonical keys), recorded `_effective_version(self._version)` as release
+  identity, factored `_find_local_data_asset_detailed()` returning
+  `(path, provenance_label, actual_sha256)` directly from the candidate loop
+  (fixing symlink and ancestor `FOCALOOP_DATA_DIR` provenance mislabeling and
+  eliminating double SHA-256 hashing), added `note` on `ResolvedAsset` and
+  `identity_record()`, added `required: bool = True` to `resolve()`, aligned
+  override-release flag wording via `asset_resource_param()`, and made
+  `focaloop/engines/_base.py` non-commercial license detection case-insensitive
+  (including `CC-BY-NC`).
+- **M6 (`native_deps` namespacing):** aligned all six engines' `native_deps`
+  with the 23 canonical keys from `prebuild_all_native_libs()` (`panexpr_*` vs
+  `malariavar_*`, eliminating collisions between distinct C sources while
+  sharing only `assemblyloop_asm_hic_core` between `assemblyloop` and
+  `chromatinloop`).
+- **M7 + minors (`core/registry.py`, `core/manifest.py`, `core/engine.py`,
+  docs, test hygiene):** added a module-level `threading.RLock`, prevented
+  `_ensure_loaded()` and built-in defaults from overwriting prior programmatic
+  registrations, cleaned up stale `_ENGINE_ALIASES` on canonical registration,
+  rejected empty names and self-aliases, added external entry-point
+  `manifest.aliases` discovery with broken-plugin isolation, wrapped
+  `EngineManifest.state_requirements` and `query_modes` in `MappingProxyType`,
+  added structured `backend_identities` and `resource_identities` fields to
+  `QueryResult` (and enriched `RunResult.backend_identities`), scrubbed stale
+  `peak caller`/`aligner`/`MACS` wording and updated the status header in
+  `docs/SHARED_INFRA_REFACTOR.md`, fixed the prior `12 + 10` test count notes
+  above, and cleaned up `tests/test_core_registry.py` (`toyext` eviction and
+  public-API assertions plus regression tests for M1-M7).
+
+Verification inside `focaloop:ci-test` Docker (`--network=none`):
+
+- **Focused + packaging + portability + blueprint suites: 113 passed, 0 failed**
+  (`test_core_registry.py` 16, `test_data_assets.py` 13,
+  `test_galaxy_packaging.py`, `test_ultrareview_ws1_security_pkg.py`,
+  `test_ultrareview_ws5_galaxy_xml.py`, `test_portability.py`,
+  `test_blueprint.py`).
+- **`focaloop --help` byte-identical to `main` (`v0.5.6`)** and all 23
+  `native_deps` keys verified 1-to-1 against `prebuild_all_native_libs()`.

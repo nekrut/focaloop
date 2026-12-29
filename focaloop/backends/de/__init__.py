@@ -5,6 +5,26 @@ Two capability tiers: Tier A supplies dispersions + offset-aware zoom refits
 full-depth mode at CLI validation time.
 """
 
-from .contract import DEBackend, DEResult, DesignSpec
+from .contract import (
+    CAP_SUPPORTS_COOKS_REPLACEMENT,
+    CAP_SUPPORTS_DISPERSIONS,
+    CAP_SUPPORTS_OFFSET_ZOOM,
+    CAP_TERMINAL_ONLY,
+    DEBackend,
+    DECapabilities,
+    DERESULT_REQUIRED_COLUMNS,
+    DEResult,
+    DesignSpec,
+)
 
-__all__ = ["DEBackend", "DEResult", "DesignSpec"]
+__all__ = [
+    "CAP_SUPPORTS_COOKS_REPLACEMENT",
+    "CAP_SUPPORTS_DISPERSIONS",
+    "CAP_SUPPORTS_OFFSET_ZOOM",
+    "CAP_TERMINAL_ONLY",
+    "DEBackend",
+    "DECapabilities",
+    "DERESULT_REQUIRED_COLUMNS",
+    "DEResult",
+    "DesignSpec",
+]

@@ -25,7 +25,7 @@ class ChromatinLoopEngine(UnmigratedEngine):
         params=(),
         state_requirements={"chromatinloop": ()},
         query_modes={"chromatinloop": ("auto", "contrast")},
-        native_deps=("asm_hic_core", "chrom_core"),
+        native_deps=("assemblyloop_asm_hic_core", "chromatinloop_chrom_core"),
         backends=(
             BackendBinding(category="de", param="de-backend", default="pydeseq2"),
         ),

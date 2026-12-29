@@ -25,7 +25,7 @@ class GeneLoopEngine(UnmigratedEngine):
         params=(),
         state_requirements={"geneloop": ()},
         query_modes={"geneloop": ()},
-        native_deps=("glcore", "liborf_scout"),
+        native_deps=("geneloop_glcore", "geneloop_orf_scout"),
         backends=(),
         resources=(),
         aliases=(),

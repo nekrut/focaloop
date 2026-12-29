@@ -23,7 +23,12 @@ for _cls in (
     ChromatinLoopEngine,
     MetaLoopEngine,
 ):
-    register_engine(_cls.manifest.name, _cls, aliases=_cls.manifest.aliases)
+    register_engine(
+        _cls.manifest.name,
+        _cls,
+        aliases=_cls.manifest.aliases,
+        overwrite=False,
+    )
 
 __all__ = [
     "AssemblyLoopEngine",

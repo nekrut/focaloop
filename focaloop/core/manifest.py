@@ -11,7 +11,9 @@ their canonical engines.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Literal
 
 ParamType = Literal["str", "int", "float", "bool", "path", "enum", "list[str]"]
@@ -71,12 +73,22 @@ class EngineManifest:
     description: str                # long form for Galaxy help
     params: tuple[ParamSpec, ...] = ()
     # Keyed by archive engine name (meta["engine"]), not just ``name``:
-    state_requirements: dict[str, tuple[StateRequirement, ...]] = field(default_factory=dict)
-    query_modes: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    native_deps: tuple[str, ...] = ()   # artifact names for scripts/build_native.py
+    state_requirements: Mapping[str, tuple[StateRequirement, ...]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    query_modes: Mapping[str, tuple[str, ...]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    native_deps: tuple[str, ...] = ()   # artifact keys matching prebuild_all_native_libs()
     backends: tuple[BackendBinding, ...] = ()
     resources: tuple[ResourceRequirement, ...] = ()
     aliases: tuple[str, ...] = ()   # CLI aliases, e.g. "panexpr" for expressionloop
+
+    def __post_init__(self) -> None:
+        sr_copy = {str(k): tuple(v) for k, v in self.state_requirements.items()}
+        qm_copy = {str(k): tuple(v) for k, v in self.query_modes.items()}
+        object.__setattr__(self, "state_requirements", MappingProxyType(sr_copy))
+        object.__setattr__(self, "query_modes", MappingProxyType(qm_copy))
 
     def state_requirements_for(self, archive_engine: str) -> tuple[StateRequirement, ...]:
         return self.state_requirements.get(archive_engine, ())

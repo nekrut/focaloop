@@ -26,13 +26,13 @@ _MAL_STATE_REQS = (
 _VAR_QUERY_MODES = ("auto", "fst")
 
 _VAR_NATIVE_DEPS = (
-    "libpla_sieve",
-    "libdothash",
-    "libisland_pc",
-    "libust",
-    "varloop_core",
-    "prep_unitigs_filt_adapt",
-    "logan_var_pileup",
+    "malariavar_libpla_sieve",
+    "malariavar_libdothash",
+    "malariavar_libisland_pc",
+    "malariavar_libust",
+    "malariavar_varloop_core",
+    "malariavar_prep_unitigs_filt_adapt",
+    "malariavar_logan_var_pileup",
 )
 
 

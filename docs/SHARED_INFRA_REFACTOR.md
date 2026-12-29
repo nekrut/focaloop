@@ -1,9 +1,10 @@
 # Shared Infrastructure Refactor: Design and Implementation Plan
 
-**Status:** Design proposal, revised 2026-12-14 after maintainer review of PR #1.
-Nothing here is implemented or committed to; the purpose of this document is to agree on
-direction before any code changes. Review outcomes from the first round are recorded in
-§10 — several earlier open questions are now answered and are treated as binding.
+**Status:** Design specification, revised 2026-12-14 after maintainer review of PR #1.
+Phase 0 scaffolding (`focaloop/core`, `focaloop/engines`, `focaloop/backends`, and
+`DataAssetResolver` in `focaloop/data_assets.py`) is implemented alongside this document,
+while Phases 1-5 remain planned work. Review outcomes from the first round are recorded in
+§10 — earlier open questions are answered there and are treated as binding.
 **Audience:** Focaloop maintainers and contributors first; it is written to be self-contained
 so that it can also serve as an implementation brief for whoever (human or agent) carries out
 the work. It describes the current architecture, the target architecture, exact interfaces,
@@ -31,8 +32,8 @@ concrete goals:
 
 1. **Adding a new engine** is a matter of implementing a documented interface and registering
    it — no edits to `cli.py`, `ops.py`, or `archive.py` dispatch logic.
-2. **Substituting any component inside an engine** — a statistical method, an external tool,
-   an aligner, a peak caller — is a configuration choice resolved through a plugin registry,
+2. **Substituting any component inside an engine** — a statistical method, an association
+   model, an external runtime — is a configuration choice resolved through a plugin registry,
    not a code fork. The motivating example is edgeR instead of PyDESeq2 for differential
    expression, but the design is deliberately method-agnostic.
 3. **Substituting reference data** — the external data assets engines resolve through
@@ -167,11 +168,11 @@ fix or hardening (e.g. SSRF validation, retry policy) has to be replicated acros
 
 - **G1.** Engines are self-describing plugins discovered through a registry. Adding an engine
   requires zero edits outside the engine's own package and one registration line.
-- **G2.** Substitutable components of *any kind* — statistical methods, aligners, peak
-  callers, assemblers, classifiers, external binaries — are resolved through typed backend
-  registries with a declared default per engine, selectable at the CLI/Galaxy layer. The
-  framework is generic; individual categories are added using one repeatable template
-  (§4.5), not bespoke one-off plumbing per component type.
+- **G2.** Substitutable components where a clean scientific seam exists — statistical
+  methods (such as DE and association models) and external runtimes — are resolved through
+  typed backend registries with a declared default per engine, selectable at the CLI/Galaxy
+  layer. The framework is generic, and individual categories are added using one repeatable
+  template (§4.5) rather than bespoke one-off plumbing per component type.
 - **G2b.** Reference data resources (databases, panels, weight packs, catalogs) are declared
   dependencies resolved through an extended `focaloop/data_assets.py` — user override →
   staged/mounted data → verified download — and their identity, version, license, and hash
@@ -356,7 +357,7 @@ Every substitutable component, whatever its category, implements:
 
 ```python
 class Backend(Protocol):
-    name: str                       # registry key, e.g. "pydeseq2", "edger", "minimap2", "macs3"
+    name: str                       # registry key, e.g. "pydeseq2", "edger", "maaslin3", "ancombc"
     version: str                    # implementation version, recorded in state/audit
 
     def available(self, ctx: RunContext) -> "Availability":
@@ -380,7 +381,7 @@ Two implementation flavors, one protocol:
 
 - **In-process libraries** (PyDESeq2, statsmodels): import guarded inside `available()` so
   missing optional deps degrade to "unavailable" rather than ImportError at startup.
-- **External executables** (minimap2, MACS, hifiasm, Rscript+edgeR): thin subprocess
+- **External executables** (Rscript+edgeR, Rscript+ANCOM-BC, external runtimes): thin subprocess
   adapters in `focaloop/backends/ext/` sharing one `SubprocessRunner` — command construction,
   streaming stdout/stderr to telemetry, timeout, version capture via `--version` probe,
   resource limits. Currently these invocations are inline strings scattered through runners;

@@ -30,7 +30,7 @@ import sys
 import tarfile
 import tempfile
 from contextlib import contextmanager
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterator, Literal, Sequence, overload
 
 from . import __version__
 
@@ -293,6 +293,16 @@ def _iter_candidate_roots(*, version: str | None = None) -> Iterator[tuple[str, 
     yield "legacy-package", Path(__file__).resolve().parent
 
 
+def asset_resource_param(spec: DataAssetSpec) -> str:
+    """Return the canonical CLI resource override parameter stem for an asset.
+
+    Matches ``ResourceRequirement.param`` (e.g. ``resource-silva-ssu-compact``
+    for ``metaloop/silva_ssu_compact.tsv.gz``).
+    """
+    stem = spec.filename.split(".", 1)[0].replace("_", "-")
+    return f"resource-{stem}"
+
+
 def candidate_data_dirs(*, version: str | None = None) -> list[Path]:
     """Return ordered search roots for locating external Focaloop data assets."""
     seen: set[str] = set()
@@ -305,12 +315,74 @@ def candidate_data_dirs(*, version: str | None = None) -> list[Path]:
     return out
 
 
+_DEFAULT_CANDIDATE_DATA_DIRS = candidate_data_dirs
+
+
+def _iter_effective_labeled_roots(*, version: str | None = None) -> Iterator[tuple[str, Path]]:
+    """Yield deduplicated ``(provenance_label, root)`` pairs in search order.
+
+    If a caller or test monkeypatches ``candidate_data_dirs`` directly, honors
+    that patched root list while preserving provenance labels for any root
+    matching ``_iter_candidate_roots``.
+    """
+    if candidate_data_dirs is _DEFAULT_CANDIDATE_DATA_DIRS:
+        seen: set[str] = set()
+        for label, p in _iter_candidate_roots(version=version):
+            key = str(p)
+            if key not in seen:
+                seen.add(key)
+                yield label, p
+        return
+
+    label_by_root: dict[str, str] = {}
+    for label, p in _iter_candidate_roots(version=version):
+        label_by_root.setdefault(str(p), label)
+    seen = set()
+    for p in candidate_data_dirs(version=version):
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            yield label_by_root.get(key, "local"), p
+
+
 def _candidate_paths_for_spec(root: Path, spec: DataAssetSpec) -> tuple[Path, ...]:
     return (
         root / spec.key,
         root / spec.filename,
         root / spec.group / "data" / spec.filename,
     )
+
+
+def _find_local_data_asset_detailed(
+    key_or_name: str,
+    *,
+    verify_sha256: bool = True,
+    version: str | None = None,
+) -> tuple[Path, str, str | None] | None:
+    """Search local data roots and return ``(path, provenance_label, actual_sha256)``.
+
+    ``actual_sha256`` is populated whenever checksum verification ran so callers
+    such as ``DataAssetResolver`` avoid hashing large files twice, and provenance
+    is captured directly from the matching ``(label, root)`` iteration rather
+    than inferred post-hoc from resolved symlink targets or ancestor paths.
+    """
+    spec = get_asset_spec(key_or_name)
+    do_verify = verify_sha256 and not _env_falsy("FOCALOOP_DATA_VERIFY")
+    for label, root in _iter_effective_labeled_roots(version=version):
+        if not root.exists():
+            continue
+        for cand in _candidate_paths_for_spec(root, spec):
+            if cand.is_file():
+                actual: str | None = None
+                if do_verify:
+                    actual = sha256_file(cand)
+                    if actual != spec.sha256:
+                        raise DataAssetChecksumError(
+                            f"SHA-256 mismatch for Focaloop data asset {spec.key} at {cand}: "
+                            f"expected {spec.sha256}, got {actual}"
+                        )
+                return cand, label, actual
+    return None
 
 
 def find_local_data_asset(
@@ -320,22 +392,10 @@ def find_local_data_asset(
     version: str | None = None,
 ) -> Path | None:
     """Search local data directories for an asset without triggering network I/O."""
-    spec = get_asset_spec(key_or_name)
-    do_verify = verify_sha256 and not _env_falsy("FOCALOOP_DATA_VERIFY")
-    for root in candidate_data_dirs(version=version):
-        if not root.exists():
-            continue
-        for cand in _candidate_paths_for_spec(root, spec):
-            if cand.is_file():
-                if do_verify:
-                    actual = sha256_file(cand)
-                    if actual != spec.sha256:
-                        raise DataAssetChecksumError(
-                            f"SHA-256 mismatch for Focaloop data asset {spec.key} at {cand}: "
-                            f"expected {spec.sha256}, got {actual}"
-                        )
-                return cand
-    return None
+    hit = _find_local_data_asset_detailed(
+        key_or_name, verify_sha256=verify_sha256, version=version
+    )
+    return hit[0] if hit is not None else None
 
 
 def bundle_download_url(*, version: str | None = None, url: str | None = None) -> str:
@@ -668,15 +728,17 @@ class ResolvedAsset:
     license: str                   # spec license, or "user-supplied" for overrides
     provenance: str                # "user-override" | "env-dir" | "cache" | "prefix/cvmfs"
                                    # | "legacy-package" | "download" | "local" (unlabeled)
+    note: str = ""                 # optional user annotation from AssetOverride
 
 
 class DataAssetResolver:
     """Per-run asset resolver: overrides in front of the standard chain.
 
     Constructed once per invocation (attached to ``RunContext.data_assets``).
-    ``overrides`` maps asset key → ``AssetOverride``; call ``resolve()`` per
-    declared requirement. Every resolution is recorded; ``identity_record()``
-    returns the mapping to persist in ``focaloop_state.json``/query ledger.
+    ``overrides`` maps asset key (or filename shorthand) → ``AssetOverride``;
+    keys are validated and normalized via ``get_asset_spec()`` at construction.
+    Every resolution is recorded; ``identity_record()`` returns the mapping to
+    persist in ``focaloop_state.json``/query ledger.
     """
 
     def __init__(
@@ -687,30 +749,66 @@ class DataAssetResolver:
         verify_sha256: bool = True,
         version: str | None = None,
     ) -> None:
-        self._overrides = dict(overrides or {})
+        normalized: dict[str, AssetOverride] = {}
+        if overrides:
+            for raw_key, ov in overrides.items():
+                canonical = get_asset_spec(raw_key).key
+                if canonical in normalized:
+                    raise DataAssetOverrideError(
+                        f"Duplicate override for Focaloop data asset {canonical!r} "
+                        f"(conflicting key {raw_key!r})"
+                    )
+                normalized[canonical] = ov
+        self._overrides = normalized
         self._auto_download = auto_download
         self._verify_sha256 = verify_sha256
         self._version = version
         self._resolved: dict[str, ResolvedAsset] = {}
 
-    def resolve(self, key_or_name: str, override: AssetOverride | None = None) -> ResolvedAsset:
+    @overload
+    def resolve(
+        self,
+        key_or_name: str,
+        override: AssetOverride | None = None,
+        *,
+        required: Literal[True] = True,
+    ) -> ResolvedAsset: ...
+
+    @overload
+    def resolve(
+        self,
+        key_or_name: str,
+        override: AssetOverride | None = None,
+        *,
+        required: bool = True,
+    ) -> ResolvedAsset | None: ...
+
+    def resolve(
+        self,
+        key_or_name: str,
+        override: AssetOverride | None = None,
+        *,
+        required: bool = True,
+    ) -> ResolvedAsset | None:
         spec = get_asset_spec(key_or_name)
         ov = override if override is not None else self._overrides.get(spec.key)
 
         if ov is not None:
-            asset = self._resolve_override(spec, ov)
+            asset: ResolvedAsset | None = self._resolve_override(spec, ov)
         else:
-            asset = self._resolve_registry(spec)
+            asset = self._resolve_registry(spec, required=required)
 
-        self._resolved[spec.key] = asset
+        if asset is not None:
+            self._resolved[spec.key] = asset
         return asset
 
     def _resolve_override(self, spec: DataAssetSpec, ov: AssetOverride) -> ResolvedAsset:
         release = str(ov.release or "").strip()
         if not release:
+            param = asset_resource_param(spec)
             raise DataAssetOverrideError(
                 f"override for data asset {spec.key!r} is missing required release identity; "
-                "pass --resource-<key>-release <id> so the audit trail records what was substituted"
+                f"pass --{param}-release <id> so the audit trail records what was substituted"
             )
         p = Path(ov.path).expanduser()
         if not p.is_file():
@@ -724,63 +822,62 @@ class DataAssetResolver:
             sha256=sha256_file(p),
             license="user-supplied",
             provenance="user-override",
+            note=str(ov.note or "").strip(),
         )
 
-    def _resolve_registry(self, spec: DataAssetSpec) -> ResolvedAsset:
-        # Local tiers: delegate to find_local_data_asset so the existing
-        # env/cache/prefix/legacy chain (and its public seams) stays the single
-        # source of truth; the resolver only adds the provenance label.
-        local = find_local_data_asset(
+    def _resolve_registry(self, spec: DataAssetSpec, *, required: bool = True) -> ResolvedAsset | None:
+        eff_version = _effective_version(self._version)
+        hit = _find_local_data_asset_detailed(
             spec.key, verify_sha256=self._verify_sha256, version=self._version
         )
-        if local is not None:
+        if hit is not None:
+            local, provenance, actual_sha = hit
             return ResolvedAsset(
                 key=spec.key,
                 path=local,
-                release=DATA_BUNDLE_VERSION,
-                sha256=sha256_file(local),
+                release=eff_version,
+                sha256=actual_sha if actual_sha is not None else sha256_file(local),
                 license=spec.license,
-                provenance=self._provenance_for(local),
+                provenance=provenance,
             )
 
         if _auto_download_allowed(self._auto_download):
-            fetched = fetch_data_assets(
-                groups=[spec.group], version=self._version, verify_sha256=self._verify_sha256
-            )
-            hit = fetched.get(spec.key)
-            if hit is not None and hit.is_file():
-                return ResolvedAsset(
-                    key=spec.key,
-                    path=hit,
-                    release=DATA_BUNDLE_VERSION,
-                    sha256=sha256_file(hit),
-                    license=spec.license,
-                    provenance="download",
+            try:
+                fetched = fetch_data_assets(
+                    groups=[spec.group], version=self._version, verify_sha256=self._verify_sha256
                 )
+                dl_hit = fetched.get(spec.key)
+                if dl_hit is not None and dl_hit.is_file():
+                    return ResolvedAsset(
+                        key=spec.key,
+                        path=dl_hit,
+                        release=eff_version,
+                        sha256=sha256_file(dl_hit),
+                        license=spec.license,
+                        provenance="download",
+                    )
+            except DataAssetError:
+                if required:
+                    raise
+                return None
+
+        if not required:
+            return None
 
         raise _missing_asset_error(spec)
 
-    def _provenance_for(self, path: Path) -> str:
-        """Label which local tier a resolved path came from.
-
-        First labeled root containing the path wins — consistent with the
-        first-hit ordering of ``find_local_data_asset``.
-        """
-        resolved = path.resolve()
-        for label, root in _iter_candidate_roots(version=self._version):
-            if resolved.is_relative_to(root.resolve()):
-                return label
-        return "local"  # path outside all declared roots (unexpected but honest)
-
     def identity_record(self) -> dict[str, dict[str, Any]]:
         """Resolved-asset identities for state/query-ledger recording."""
-        return {
-            key: {
+        out: dict[str, dict[str, Any]] = {}
+        for key, a in sorted(self._resolved.items()):
+            rec: dict[str, Any] = {
                 "path": str(a.path),
                 "release": a.release,
                 "sha256": a.sha256,
                 "license": a.license,
                 "provenance": a.provenance,
             }
-            for key, a in sorted(self._resolved.items())
-        }
+            if a.note:
+                rec["note"] = a.note
+            out[key] = rec
+        return out

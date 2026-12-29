@@ -20,13 +20,13 @@ _EXPR_STATE_REQS = (
 _EXPR_QUERY_MODES = ("auto", "contrast")
 
 _EXPR_NATIVE_DEPS = (
-    "panexpr_fast",
-    "libisland_pc",
-    "libust",
-    "libsam_unordered",
-    "libdothash",
-    "prep_expr_unitigs",
-    "expr_sam_ec_v2",
+    "panexpr_fast_c",
+    "panexpr_island_pc",
+    "panexpr_ust",
+    "panexpr_sam_unordered",
+    "panexpr_dothash",
+    "panexpr_prep_expr_unitigs",
+    "panexpr_expr_sam_ec_v2",
 )
 
 
